@@ -81,3 +81,27 @@ Edit [`slwm.hpp`](slwm.hpp) and recompile. Key defaults:
 
 ## Preview 
 ![Screenshot description](scc.jpg)
+
+## Getting the WM
+
+You can obtain the source from the git repository:
+
+```sh
+# GitHub
+git clone https://github.com/EliBytes-larp/slwm.git
+
+# Or Codeberg (first release location)
+git clone https://codeberg.org/EliBytes/slwm.git
+
+cd slwm
+```
+
+Then build and install:
+
+```sh
+make            # build and install to $(PREFIX)/bin (default: /usr/local/bin)
+make clean      # remove built files
+make slwm       # build ./slwm only
+```
+
+After building, add `exec slwm` to your `~/.xinitrc` and log out/in to start slwm.
