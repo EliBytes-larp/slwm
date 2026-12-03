@@ -1,6 +1,6 @@
 # slwm
 
-Minimal, lightweight X11 window manager in C++17 (Xlib/Xft). Single source file (`slwm.cpp`) + single header (`slwm.hpp`), no runtime config parser.
+Minimal, lightweight X11 window manager in C++ (Xlib/Xft). Single source file (`slwm.cpp`) + single header (`slwm.hpp`), no runtime config parser.
 
 - **Layouts:** BSP tiling, floating, monocle, per-window fullscreen.
 - **Workspaces:** 9 workspaces (`I`–`IX`).
@@ -10,7 +10,7 @@ Minimal, lightweight X11 window manager in C++17 (Xlib/Xft). Single source file 
 
 ## Build & Install
 
-Requires a C++17 compiler, X11, Xft, and FreeType2, plus:
+Requires a C++ compiler, X11, Xft, and FreeType2, plus:
 
 - **xterm** - default terminal (or configure `terminal` in `slwm.hpp`)
 - **dmenu** - default launcher (`dmenu_run`)
@@ -90,7 +90,7 @@ Edit [`slwm.hpp`](slwm.hpp) and recompile. Key defaults:
 - Occupied non-current workspaces show a top indicator line across the workspace tag.
 - EWMH `_NET_SUPPORTED`/`_NET_WM_STATE_FULLSCREEN` advertised for better app fullscreen compatibility.
 
-## Preview 
+## Preview (personal rice i made)
 ![Screenshot description](scc.jpg)
 
 ## Getting the WM
