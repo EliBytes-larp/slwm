@@ -1070,9 +1070,11 @@ private:
     }
 
     void on_enter(const XCrossingEvent& e) {
+        // Deliberately do not change focus on mouse enter to avoid
+        // interrupting keyboard-based window switching.
         if (e.mode != NotifyNormal || e.detail == NotifyInferior) return;
-        const Loc loc = locate(e.window);
-        if (loc && loc.ws == ws && loc.idx != focus[ws]) { set_focus(loc.idx, true); XFlush(dpy); }
+        // focus change removed: mouse hovering no longer interrupts window switching
+        (void)e;
     }
 
     void on_expose(const XExposeEvent& e) {
