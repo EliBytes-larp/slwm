@@ -1,6 +1,6 @@
 # slwm
 
-Minimal, lightweight X11 window manager in C++ (Xlib/Xft). Single source file (`slwm.cpp`) + single header (`slwm.hpp`), no runtime config parser.
+slwm-Super Lightweight Window Manager is a Minimal, lightweight X11 window manager written in C++; (Xlib/Xft). Single source file (`slwm.cpp`) + single header (`slwm.hpp`), no runtime config parser.
 
 - **Layouts:** BSP tiling, floating, monocle, per-window fullscreen.
 - **Workspaces:** 9 workspaces (`I`–`IX`).
