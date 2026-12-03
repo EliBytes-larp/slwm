@@ -10,9 +10,19 @@
 - **Keyboard + mouse control** — move focus, move windows, resize stuff, and drag floating windows with the mouse.
 - **Actually configurable** — colors, gaps, borders, keybinds, commands, mode symbols, bar position, underline color, scroll width, all in one header.
 
-## Build it
+## What you need
 
-You’ll need X11, Xft, and fontconfig/pkg-config installed.
+Build stuff:
+- `g++` / `make`
+- `pkg-config`
+- X11, Xft, fontconfig dev libs (`libx11`, `libxft`, `fontconfig`)
+
+Runtime stuff (defaults, you can change them in `slwm.hpp`):
+- `xterm` — default terminal (`MOD + Return`)
+- `dmenu_run` — default launcher (`MOD + d`)
+- `xsetroot` — optional, for setting bar status text
+
+## Build it
 
 ```sh
 make
