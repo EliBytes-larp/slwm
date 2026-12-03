@@ -91,7 +91,7 @@ Edit [`slwm.hpp`](slwm.hpp) and recompile. Key defaults:
 - EWMH `_NET_SUPPORTED`/`_NET_WM_STATE_FULLSCREEN` advertised for better app fullscreen compatibility.
 
 ## Preview (personal rice i made)
-![Screenshot description](scc.jpg)
+![Screenshot](scc.jpg)
 
 ## Getting the WM
 
