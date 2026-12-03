@@ -10,15 +10,26 @@ Minimal, lightweight X11 window manager in C++17 (Xlib/Xft). Single source file 
 
 ## Build & Install
 
-Requires a C++17 compiler, X11, Xft, and FreeType2.
+Requires a C++17 compiler, X11, Xft, and FreeType2, plus:
+
+- **xterm** - default terminal (or configure `terminal` in `slwm.hpp`)
+- **dmenu** - default launcher (`dmenu_run`)
+- **librewolf** - default browser (or configure `browser` in `slwm.hpp`)
+- **wpctl** - default volume control (or configure `vol_up`, `vol_down`, `vol_mute` in `slwm.hpp`)
 
 ```sh
 make            # build and install to $(PREFIX)/bin (default: /usr/local/bin)
 make slwm       # build ./slwm only
-make clean
+make clean      # remove built files
 ```
 
-Add `exec slwm` to `~/.xinitrc`.
+Install the binary:
+
+```sh
+make install    # install to $(PREFIX)/bin
+```
+
+Add `exec slwm` to `~/.xinitrc` and log out/in to start slwm.
 
 ## Configuration
 
