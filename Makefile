@@ -1,29 +1,33 @@
 CXX      := g++
-FT_INC   := $(shell pkg-config --cflags freetype2 2>/dev/null || echo -I/usr/include/freetype2)
-XFT_INC  := $(shell pkg-config --cflags xft 2>/dev/null)
-CXXFLAGS := -std=c++17 -Os -s -fno-exceptions -fno-rtti -Wall -Wextra -MMD -MP $(XFT_INC) $(FT_INC)
-LDLIBS   := -lX11 $(shell pkg-config --libs xft 2>/dev/null || echo -lXft)
+CXXFLAGS := -std=c++17 -Os -s -fno-exceptions -fno-rtti -Wall -Wextra -MMD -MP
+CPPFLAGS := $(shell pkg-config --cflags x11 xft fontconfig 2>/dev/null || echo -I/usr/include/freetype2)
+LDLIBS   := $(shell pkg-config --libs x11 xft fontconfig 2>/dev/null || echo -lX11 -lXft)
+
 TARGET   := slwm
-PREFIX   := /usr/local
+SRC      := slwm.cpp
+OBJ      := $(SRC:.cpp=.o)
+DEP      := $(SRC:.cpp=.d)
+
+PREFIX   ?= /usr/local
 BINDIR   := $(PREFIX)/bin
 
-DEPS := $(TARGET).d
+.PHONY: all clean install uninstall
 
-.PHONY: all install uninstall clean
+all: $(TARGET)
 
-all: install
+$(TARGET): $(OBJ)
+	$(CXX) $(CXXFLAGS) $(OBJ) $(LDLIBS) -o $@
 
-$(TARGET): slwm.cpp slwm.hpp
-	$(CXX) $(CXXFLAGS) slwm.cpp $(LDLIBS) -o $(TARGET)
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -c $< -o $@
+
+-include $(DEP)
 
 install: $(TARGET)
-	install -d $(DESTDIR)$(BINDIR)
-	install -m755 $(TARGET) $(DESTDIR)$(BINDIR)/$(TARGET)
+	install -Dm755 $(TARGET) $(BINDIR)/$(TARGET)
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/$(TARGET)
+	rm -f $(BINDIR)/$(TARGET)
 
 clean:
-	rm -f $(TARGET) $(DEPS)
-
--include $(DEPS)
+	rm -f $(OBJ) $(DEP) $(TARGET)

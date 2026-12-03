@@ -1,10 +1,8 @@
-// slwm.cpp
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xft/Xft.h>
 #include <X11/Xlib.h>
 #include <X11/Xproto.h>
-#include <X11/Xutil.h>
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
 
@@ -14,8 +12,8 @@
 #include <array>
 #include <cmath>
 #include <csignal>
-#include <cstdlib>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -25,6 +23,7 @@ struct Rect { int x = 0, y = 0, w = 0, h = 0; };
 struct Client {
     Window win = None;
     Rect r{};
+    Rect fs_saved{};
     std::string title;
     bool floating = false;
     bool fullscreen = false;
@@ -36,11 +35,11 @@ struct Loc {
     explicit operator bool() const { return ws >= 0 && idx >= 0; }
 };
 
-static unsigned int clean_mods(unsigned int s) {
+unsigned int clean_mods(unsigned int s) {
     return s & ~(LockMask | Mod2Mask | Mod3Mask | Mod5Mask);
 }
 
-static void run_cmd(const char* cmd) {
+void run_cmd(const char* cmd) {
     if (!cmd || !*cmd) return;
     if (fork() == 0) {
         setsid();
@@ -53,16 +52,21 @@ class WM {
 public:
     explicit WM(Display* d)
         : dpy(d), root(DefaultRootWindow(d)), scr(DefaultScreen(d)),
-          sw(DisplayWidth(d, scr)), sh(DisplayHeight(d, scr)),
-          mode(slwm_cfg::LayoutMode::Tiling) {
+          sw(DisplayWidth(d, scr)), sh(DisplayHeight(d, scr)) {
+        ws_mode.fill(slwm_cfg::default_mode);
+        ws_ratio.fill(slwm_cfg::split_ratio);
+        ws_scroll_ratio.fill(std::clamp(slwm_cfg::scroll_width, 0.1, 1.0));
         focus.fill(-1);
-        split_ratios.fill(slwm_cfg::split_ratio_default);
+        scroll_x.fill(0);
     }
 
     ~WM() {
+        free_bar_colors();
         if (xft_draw) XftDrawDestroy(xft_draw);
+        if (bar_pm != None) XFreePixmap(dpy, bar_pm);
         if (xft_font) XftFontClose(dpy, xft_font);
         if (bar_gc != None) XFreeGC(dpy, bar_gc);
+        if (bar_line_win != None) XDestroyWindow(dpy, bar_line_win);
         if (bar_win != None) XDestroyWindow(dpy, bar_win);
         if (cursor != None) XFreeCursor(dpy, cursor);
     }
@@ -77,30 +81,19 @@ public:
         wm_take_focus = XInternAtom(dpy, "WM_TAKE_FOCUS", False);
         wm_state = XInternAtom(dpy, "WM_STATE", False);
         net_name = XInternAtom(dpy, "_NET_WM_NAME", False);
-        net_state = XInternAtom(dpy, "_NET_WM_STATE", False);
-        net_fs = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
-
-        Atom net_supported = XInternAtom(dpy, "_NET_SUPPORTED", False);
-        Atom net_wm_check = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
-        Atom utf8str = XInternAtom(dpy, "UTF8_STRING", False);
-        Atom supp[] = { net_supported, net_wm_check, net_name, net_state, net_fs };
-        XChangeProperty(dpy, root, net_supported, XA_ATOM, 32, PropModeReplace,
-                        reinterpret_cast<unsigned char*>(supp), 5);
-        Window check = XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0);
-        XChangeProperty(dpy, root, net_wm_check, XA_WINDOW, 32, PropModeReplace,
-                        reinterpret_cast<unsigned char*>(&check), 1);
-        XChangeProperty(dpy, check, net_wm_check, XA_WINDOW, 32, PropModeReplace,
-                        reinterpret_cast<unsigned char*>(&check), 1);
-        XChangeProperty(dpy, check, net_name, utf8str, 8, PropModeReplace,
-                        reinterpret_cast<const unsigned char*>("slwm"), 4);
 
         XSetErrorHandler(&WM::xerr);
-        XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | PropertyChangeMask);
+        XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask | PropertyChangeMask);
         XSync(dpy, False);
         if (bad_wm) return false;
 
         cursor = XCreateFontCursor(dpy, XC_left_ptr);
-        XDefineCursor(dpy, root, cursor);
+        if (cursor == None) {
+            cursor = XCreateFontCursor(dpy, XC_arrow);
+        }
+        if (cursor != None) {
+            XDefineCursor(dpy, root, cursor);
+        }
         init_bar();
         grab_keys();
         scan_existing();
@@ -113,6 +106,10 @@ public:
         while (alive) {
             XNextEvent(dpy, &ev);
             dispatch(ev);
+            while (XPending(dpy) > 0) {
+                XNextEvent(dpy, &ev);
+                dispatch(ev);
+            }
             XFlush(dpy);
         }
     }
@@ -120,7 +117,10 @@ public:
 private:
     static inline bool bad_wm = false;
     static int xerr(Display*, XErrorEvent* e) {
-        if (e->error_code == BadAccess && e->request_code == X_ChangeWindowAttributes) bad_wm = true;
+        if (e->error_code == BadAccess && e->request_code == X_ChangeWindowAttributes) {
+            bad_wm = true;
+            return 0;
+        }
         return 0;
     }
 
@@ -128,24 +128,29 @@ private:
     Window root;
     int scr, sw, sh;
     Cursor cursor = None;
-    Atom wm_del = None, wm_protos = None, wm_take_focus = None, wm_state = None;
-    Atom net_name = None, net_state = None, net_fs = None;
+    Atom wm_del = None, wm_protos = None, wm_take_focus = None, wm_state = None, net_name = None;
 
     Window bar_win = None;
+    Window bar_line_win = None;
+    Pixmap bar_pm = None;
     GC bar_gc = None;
     XftFont* xft_font = nullptr;
     XftDraw* xft_draw = nullptr;
-    XftColor col_bg{}, col_mode_bg{}, col_mode{}, col_win{}, col_stat{}, col_tag{}, col_line{};
-    int bar_h = 22, mode_x = 0, mode_w = 0;
-    bool bar_visible = true, alive = true, gaps_enabled = true;
-    int saved_gap_i = slwm_cfg::DEFAULT_GAP_INNER, saved_gap_o = slwm_cfg::DEFAULT_GAP_OUTER;
-
+    XftColor col_bg{}, col_act_bg{}, col_act_fg{}, col_fg{}, col_tag{}, col_line{};
+    int bar_h = 20;
+    int mode_x = 0;
+    int mode_w = 0;
+    bool bar_visible = true;
+    bool alive = true;
     std::string status_text;
-    slwm_cfg::LayoutMode mode;
-    int last_bw = -1, ws = 0, prev_ws = 0;
+
+    std::array<slwm_cfg::LayoutMode, slwm_cfg::WS_COUNT> ws_mode{};
+    std::array<double, slwm_cfg::WS_COUNT> ws_ratio{};
+    std::array<double, slwm_cfg::WS_COUNT> ws_scroll_ratio{};
+    int ws = 0;
     std::array<std::vector<Client>, slwm_cfg::WS_COUNT> clients;
     std::array<int, slwm_cfg::WS_COUNT> focus{};
-    std::array<float, slwm_cfg::WS_COUNT> split_ratios{};
+    std::array<int, slwm_cfg::WS_COUNT> scroll_x{};
 
     unsigned long px(unsigned long rgb) const {
         return DefaultDepth(dpy, scr) == 32 ? (0xFF000000u | (rgb & 0xFFFFFFu)) : rgb;
@@ -159,8 +164,19 @@ private:
         rc.alpha = 0xffff;
         XftColor c{};
         XftColorAllocValue(dpy, DefaultVisual(dpy, scr), DefaultColormap(dpy, scr), &rc, &c);
-        if (DefaultDepth(dpy, scr) == 32) c.pixel = px(rgb);
         return c;
+    }
+
+    void free_bar_colors() {
+        if (!xft_font) return;
+        Visual* vis = DefaultVisual(dpy, scr);
+        Colormap cmap = DefaultColormap(dpy, scr);
+        XftColorFree(dpy, vis, cmap, &col_bg);
+        XftColorFree(dpy, vis, cmap, &col_act_bg);
+        XftColorFree(dpy, vis, cmap, &col_act_fg);
+        XftColorFree(dpy, vis, cmap, &col_fg);
+        XftColorFree(dpy, vis, cmap, &col_tag);
+        XftColorFree(dpy, vis, cmap, &col_line);
     }
 
     int tw(const std::string& s) const {
@@ -179,57 +195,164 @@ private:
             XftDrawStringUtf8(xft_draw, col, xft_font, x, y, reinterpret_cast<const FcChar8*>(s.c_str()), static_cast<int>(s.size()));
         } else {
             XSetForeground(dpy, bar_gc, px(gpx));
-            XDrawString(dpy, bar_win, bar_gc, x, y, s.c_str(), static_cast<int>(s.size()));
+            XDrawString(dpy, bar_pm, bar_gc, x, y, s.c_str(), static_cast<int>(s.size()));
         }
     }
 
     int bar_y() const { return slwm_cfg::bar_bottom ? std::max(0, sh - bar_h) : 0; }
-    int top_off() const { return (bar_visible && !slwm_cfg::bar_bottom) ? bar_h : 0; }
-    int bot_off() const { return (bar_visible && slwm_cfg::bar_bottom) ? bar_h : 0; }
+    int bar_line_y() const { return slwm_cfg::bar_bottom ? std::max(0, bar_y() - 1) : bar_h; }
+    int top_off() const { return (bar_visible && !slwm_cfg::bar_bottom) ? bar_h + 1 : 0; }
+    int bot_off() const { return (bar_visible && slwm_cfg::bar_bottom) ? bar_h + 1 : 0; }
+
+    XftFont* open_system_font() {
+        const char* names[] = { "monospace:size=10", "monospace", "fixed" };
+        for (const char* name : names) {
+            if (XftFont* f = XftFontOpenName(dpy, scr, name)) return f;
+        }
+        return nullptr;
+    }
+
+    void update_bar_struts() {
+        if (bar_win == None) return;
+        const int reserve = bar_visible ? bar_h + 1 : 0;
+        Atom strut = XInternAtom(dpy, "_NET_WM_STRUT", False);
+        Atom strut_partial = XInternAtom(dpy, "_NET_WM_STRUT_PARTIAL", False);
+        long s[4] = {0, 0, 0, 0};
+        long sp[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        if (bar_visible) {
+            if (slwm_cfg::bar_bottom) {
+                s[3] = reserve;
+                sp[3] = reserve;
+                sp[10] = 0;
+                sp[11] = sw - 1;
+            } else {
+                s[2] = reserve;
+                sp[2] = reserve;
+                sp[8] = 0;
+                sp[9] = sw - 1;
+            }
+        }
+        XChangeProperty(dpy, bar_win, strut, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char*>(s), 4);
+        XChangeProperty(dpy, bar_win, strut_partial, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char*>(sp), 12);
+    }
+
+    void apply_window_properties(Window w) {
+        if (w == None) return;
+        Atom bypass = XInternAtom(dpy, "_NET_WM_BYPASS_COMPOSITOR", False);
+        Atom win_type = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False);
+        Atom dock = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DOCK", False);
+        Atom state = XInternAtom(dpy, "_NET_WM_STATE", False);
+        Atom above = XInternAtom(dpy, "_NET_WM_STATE_ABOVE", False);
+        Atom opacity = XInternAtom(dpy, "_NET_WM_WINDOW_OPACITY", False);
+        const long bypass_value = 1;
+        const unsigned long opaque = 0xFFFFFFFFu;
+        XChangeProperty(dpy, w, bypass, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&bypass_value), 1);
+        XChangeProperty(dpy, w, win_type, XA_ATOM, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&dock), 1);
+        XChangeProperty(dpy, w, state, XA_ATOM, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&above), 1);
+        XChangeProperty(dpy, w, opacity, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&opaque), 1);
+    }
+
+    void update_bar_line_window() {
+        const int ly = bar_line_y();
+        if (bar_line_win == None) {
+            XSetWindowAttributes wa{};
+            wa.background_pixel = px(slwm_cfg::bar_underline);
+            wa.override_redirect = True;
+            wa.event_mask = ExposureMask;
+            unsigned long mask = CWBackPixel | CWOverrideRedirect | CWEventMask;
+            if (cursor != None) {
+                wa.cursor = cursor;
+                mask |= CWCursor;
+            }
+            bar_line_win = XCreateWindow(dpy, root, 0, ly, static_cast<unsigned int>(sw), 1,
+                                         0, DefaultDepth(dpy, scr), InputOutput, DefaultVisual(dpy, scr), mask, &wa);
+        } else {
+            XMoveResizeWindow(dpy, bar_line_win, 0, ly, static_cast<unsigned int>(sw), 1);
+            XSetWindowBackground(dpy, bar_line_win, px(slwm_cfg::bar_underline));
+            XClearWindow(dpy, bar_line_win);
+        }
+        apply_window_properties(bar_line_win);
+        if (bar_visible) XMapRaised(dpy, bar_line_win);
+        else XUnmapWindow(dpy, bar_line_win);
+    }
+
+    void apply_bar_properties() {
+        apply_window_properties(bar_win);
+        update_bar_line_window();
+        update_bar_struts();
+    }
+
+    void create_bar_drawable() {
+        if (bar_pm != None) {
+            XFreePixmap(dpy, bar_pm);
+            bar_pm = None;
+        }
+        if (xft_draw) {
+            XftDrawDestroy(xft_draw);
+            xft_draw = nullptr;
+        }
+        bar_pm = XCreatePixmap(dpy, root, static_cast<unsigned int>(sw), static_cast<unsigned int>(bar_h), static_cast<unsigned int>(DefaultDepth(dpy, scr)));
+        if (xft_font) {
+            xft_draw = XftDrawCreate(dpy, bar_pm, DefaultVisual(dpy, scr), DefaultColormap(dpy, scr));
+        }
+    }
 
     void init_bar() {
-        xft_font = XftFontOpenName(dpy, scr, slwm_cfg::font);
-        if (!xft_font) xft_font = XftFontOpenName(dpy, scr, "monospace");
+        xft_font = open_system_font();
         const int fh = xft_font ? (xft_font->ascent + xft_font->descent) : 14;
         bar_h = fh + 2 * std::max(2, slwm_cfg::bar_pad_v);
 
         XSetWindowAttributes wa{};
-        wa.background_pixel = px(slwm_cfg::default_theme.bar_bg);
+        wa.background_pixel = px(slwm_cfg::bar_bg);
         wa.override_redirect = True;
         wa.event_mask = ExposureMask | ButtonPressMask;
+        unsigned long mask = CWBackPixel | CWOverrideRedirect | CWEventMask;
+        if (cursor != None) {
+            wa.cursor = cursor;
+            mask |= CWCursor;
+        }
         bar_win = XCreateWindow(dpy, root, 0, bar_y(), static_cast<unsigned int>(sw), static_cast<unsigned int>(bar_h),
                                 0, DefaultDepth(dpy, scr), InputOutput, DefaultVisual(dpy, scr),
-                                CWBackPixel | CWOverrideRedirect | CWEventMask, &wa);
+                                mask, &wa);
         bar_gc = XCreateGC(dpy, bar_win, 0, nullptr);
         if (xft_font) {
-            xft_draw = XftDrawCreate(dpy, bar_win, DefaultVisual(dpy, scr), DefaultColormap(dpy, scr));
-            col_bg = mkcol(slwm_cfg::default_theme.bar_bg);
-            col_mode_bg = mkcol(slwm_cfg::default_theme.bar_mode_bg);
-            col_mode = mkcol(slwm_cfg::default_theme.bar_mode_fg);
-            col_win = mkcol(slwm_cfg::default_theme.bar_win_fg);
-            col_stat = mkcol(slwm_cfg::default_theme.bar_status_fg);
-            col_tag = mkcol(slwm_cfg::default_theme.bar_tag_fg);
-            col_line = mkcol(slwm_cfg::default_theme.bar_line_col);
+            col_bg = mkcol(slwm_cfg::bar_bg);
+            col_act_bg = mkcol(slwm_cfg::bar_active_bg);
+            col_act_fg = mkcol(slwm_cfg::bar_active_fg);
+            col_fg = mkcol(slwm_cfg::bar_fg);
+            col_tag = mkcol(slwm_cfg::bar_tag_fg);
+            col_line = mkcol(slwm_cfg::bar_line);
         }
-        const Atom dock = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DOCK", False);
-        const Atom wtype = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False);
-        const Atom above = XInternAtom(dpy, "_NET_WM_STATE_ABOVE", False);
-        XChangeProperty(dpy, bar_win, wtype, XA_ATOM, 32, PropModeReplace,
-                        reinterpret_cast<const unsigned char*>(&dock), 1);
-        XChangeProperty(dpy, bar_win, net_state, XA_ATOM, 32, PropModeReplace,
-                        reinterpret_cast<const unsigned char*>(&above), 1);
+        create_bar_drawable();
+        apply_bar_properties();
         XMapRaised(dpy, bar_win);
         update_status();
     }
 
     void update_status() {
-        char* name = nullptr;
         status_text.clear();
-        if (XFetchName(dpy, root, &name) && name) {
-            status_text = name;
-            XFree(name);
-            while (!status_text.empty() && (status_text.back() == '\n' || status_text.back() == '\r')) status_text.pop_back();
-            if (status_text == slwm_cfg::status_default) status_text.clear();
+        if (net_name != None) {
+            Atom type = None;
+            int fmt = 0;
+            unsigned long n = 0;
+            unsigned long left = 0;
+            unsigned char* p = nullptr;
+            if (XGetWindowProperty(dpy, root, net_name, 0, 256, False, AnyPropertyType, &type, &fmt, &n, &left, &p) == Success && p) {
+                if (n > 0) {
+                    status_text.assign(reinterpret_cast<char*>(p), n);
+                }
+                XFree(p);
+            }
+        }
+        if (status_text.empty()) {
+            char* name = nullptr;
+            if (XFetchName(dpy, root, &name) && name) {
+                status_text = name;
+                XFree(name);
+            }
+        }
+        while (!status_text.empty() && (status_text.back() == '\n' || status_text.back() == '\r' || status_text.back() == '\0')) {
+            status_text.pop_back();
         }
     }
 
@@ -289,7 +412,7 @@ private:
     void set_geom(const Loc& loc, Rect r) {
         Client& c = clients[loc.ws][loc.idx];
         c.r = r;
-        const int bw = c.fullscreen ? 0 : std::max(0, slwm_cfg::border_width);
+        const int bw = std::max(0, slwm_cfg::border_width);
         const int cw = std::max(1, r.w - 2 * bw);
         const int ch = std::max(1, r.h - 2 * bw);
         XMoveResizeWindow(dpy, c.win, r.x, r.y, static_cast<unsigned int>(cw), static_cast<unsigned int>(ch));
@@ -300,107 +423,66 @@ private:
         std::vector<int> ids;
         ids.reserve(clients[ws].size());
         for (size_t i = 0; i < clients[ws].size(); ++i) {
-            const Client& c = clients[ws][i];
-            if (!c.floating && !c.fullscreen) ids.push_back(static_cast<int>(i));
+            if (!clients[ws][i].floating) ids.push_back(static_cast<int>(i));
         }
         return ids;
     }
 
-    bool monocle() const { return mode == slwm_cfg::LayoutMode::Monocle; }
+    bool scrolling() const { return ws_mode[ws] == slwm_cfg::LayoutMode::Scrolling; }
 
-    bool bsp() const { return mode == slwm_cfg::LayoutMode::BSP; }
-
-    void tile_tiled(const std::vector<int>& ids, Rect area, float ratio) {
-        const int n = static_cast<int>(ids.size());
-        if (n <= 0) return;
-        if (n == 1) {
-            set_geom({ws, ids[0]}, area);
-            return;
+    void tile_bsp(const std::vector<int>& ids, int lo, int hi, Rect area) {
+        if (hi <= lo) return;
+        if (hi - lo == 1) { set_geom({ws, ids[lo]}, area); return; }
+        const int mid = lo + (hi - lo) / 2;
+        const bool horiz = area.w >= area.h;
+        const int span_axis = horiz ? area.w : area.h;
+        const int gap = std::clamp(slwm_cfg::gap_inner, 0, std::max(0, span_axis - 2));
+        const int span = std::max(2, span_axis - gap);
+        const int minp = std::max(1, slwm_cfg::min_pane_px);
+        int first = (span >= 2 * minp)
+            ? std::clamp(static_cast<int>(span * ws_ratio[ws]), minp, span - minp)
+            : std::clamp(static_cast<int>(span * ws_ratio[ws]), 1, span - 1);
+        int second = std::max(1, span - first);
+        if (horiz) {
+            tile_bsp(ids, lo, mid, {area.x, area.y, first, area.h});
+            tile_bsp(ids, mid, hi, {area.x + first + gap, area.y, second, area.h});
+        } else {
+            tile_bsp(ids, lo, mid, {area.x, area.y, area.w, first});
+            tile_bsp(ids, mid, hi, {area.x, area.y + first + gap, area.w, second});
         }
-        if (n == 4) {
-            // 2x2 grid tiling
-            const int gap = slwm_cfg::gap_inner;
-            const int qw = (area.w - 3 * gap) / 2;
-            const int qh = (area.h - 3 * gap) / 2;
-            for (int i = 0; i < 4; ++i) {
-                int row = i / 2;
-                int col = i % 2;
-                int x = area.x + col * (qw + gap);
-                int y = area.y + row * (qh + gap);
-                set_geom({ws, ids[i]}, {x, y, qw + gap, qh + gap});
-            }
+    }
+
+    void layout_scroll(const std::vector<int>& ids, const Rect& area) {
+        if (ids.empty()) {
+            scroll_x[ws] = 0;
             return;
         }
         const int gap = std::clamp(slwm_cfg::gap_inner, 0, std::max(0, area.w - 2));
-        const int span = std::max(2, area.w - gap);
-        const int minp = std::max(1, slwm_cfg::min_pane_px);
-        const int master_w = (span >= 2 * minp)
-            ? std::clamp(static_cast<int>(span * ratio), minp, span - minp)
-            : std::clamp(static_cast<int>(span * ratio), 1, span - 1);
-        const int stack_w = std::max(1, span - master_w);
-        set_geom({ws, ids[0]}, {area.x, area.y, master_w, area.h});
+        const int win_w = std::clamp(static_cast<int>(std::round(area.w * ws_scroll_ratio[ws])), slwm_cfg::min_pane_px, area.w);
+        const int step = win_w + gap;
+        const int total = static_cast<int>(ids.size()) * win_w + (static_cast<int>(ids.size()) - 1) * gap;
 
-        const int s_cnt = n - 1;
-        const int vgap = std::clamp(slwm_cfg::gap_inner, 0, std::max(0, area.h / std::max(1, s_cnt) - 1));
-        const int total_vgap = vgap * std::max(0, s_cnt - 1);
-        const int avail_h = std::max(s_cnt, area.h - total_vgap);
-        const int base_h = avail_h / s_cnt;
-        const int rem_h = avail_h % s_cnt;
-        int cur_y = area.y;
-        for (int i = 0; i < s_cnt; ++i) {
-            const int h = base_h + (i < rem_h ? 1 : 0);
-            set_geom({ws, ids[1 + i]}, {area.x + master_w + gap, cur_y, stack_w, h});
-            cur_y += h + vgap;
-        }
-    }
-
-    void tile_bsp(const std::vector<int>& ids, Rect area, float ratio) {
-        const int n = static_cast<int>(ids.size());
-        if (n <= 0) return;
-        if (n == 1) {
-            set_geom({ws, ids[0]}, area);
-            return;
-        }
-        if (n == 4) {
-            // 2x2 grid: split area into quadrants
-            const int gap = slwm_cfg::gap_inner;
-            const int qw = (area.w - 3 * gap) / 2;  // quadrant width
-            const int qh = (area.h - 3 * gap) / 2;  // quadrant height
-            for (int i = 0; i < 4; ++i) {
-                int row = i / 2;
-                int col = i % 2;
-                int x = area.x + col * (qw + gap);
-                int y = area.y + row * (qh + gap);
-                set_geom({ws, ids[i]}, {x, y, qw + gap, qh + gap});
+        int focused_idx = -1;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (ids[i] == focus[ws]) {
+                focused_idx = static_cast<int>(i);
+                break;
             }
-            return;
         }
-        bool horizontal = (area.w > area.h);
-        const int gap = std::clamp(slwm_cfg::gap_inner, 0, std::max(0, horizontal ? area.w : area.h) - 1);
-        if (horizontal && n >= 2) {
-            const int master_w = std::max(1, static_cast<int>(area.w * ratio));
-            const int stack_w = std::max(1, area.w - master_w - gap);
-            set_geom({ws, ids[0]}, {area.x, area.y, master_w, area.h});
-            Rect stack_area{area.x + master_w + gap, area.y, stack_w, area.h};
-            std::vector<int> stack_ids(ids.begin() + 1, ids.end());
-            tile_bsp(stack_ids, stack_area, ratio);
-        } else {
-            const int master_h = std::max(1, static_cast<int>(area.h * ratio));
-            const int stack_h = std::max(1, area.h - master_h - gap);
-            set_geom({ws, ids[0]}, {area.x, area.y, area.w, master_h});
-            Rect stack_area{area.x, area.y + master_h + gap, area.w, stack_h};
-            std::vector<int> stack_ids(ids.begin() + 1, ids.end());
-            tile_bsp(stack_ids, stack_area, ratio);
-        }
-    }
+        if (focused_idx < 0) focused_idx = 0;
 
-    void sync_borders() {
-        const int bw = std::max(0, slwm_cfg::border_width);
-        if (bw == last_bw) return;
-        last_bw = bw;
-        for (auto& list : clients)
-            for (auto& c : list)
-                XSetWindowBorderWidth(dpy, c.win, static_cast<unsigned int>(c.fullscreen ? 0 : bw));
+        const int focus_left = focused_idx * step;
+        const int focus_right = focus_left + win_w;
+        if (focus_left - scroll_x[ws] < 0) scroll_x[ws] = focus_left;
+        if (focus_right - scroll_x[ws] > area.w) scroll_x[ws] = focus_right - area.w;
+
+        const int max_scroll = std::max(0, total - area.w);
+        scroll_x[ws] = std::clamp(scroll_x[ws], 0, max_scroll);
+
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const int x = area.x + static_cast<int>(i) * step - scroll_x[ws];
+            set_geom({ws, ids[i]}, {x, area.y, win_w, area.h});
+        }
     }
 
     void restack(bool raise_focused) {
@@ -408,9 +490,10 @@ private:
         const int f = focus[ws];
         const bool valid = f >= 0 && f < static_cast<int>(cs.size());
         for (size_t i = 0; i < cs.size(); ++i) {
-            if (cs[i].floating && !cs[i].fullscreen) XRaiseWindow(dpy, cs[i].win);
+            if (cs[i].floating) XRaiseWindow(dpy, cs[i].win);
         }
-        if (valid && (monocle() || raise_focused)) XRaiseWindow(dpy, cs[f].win);
+        if (valid && raise_focused) XRaiseWindow(dpy, cs[f].win);
+        if (bar_visible && bar_line_win != None) XRaiseWindow(dpy, bar_line_win);
         if (bar_visible && bar_win != None) XRaiseWindow(dpy, bar_win);
         if (valid && cs[f].fullscreen) XRaiseWindow(dpy, cs[f].win);
     }
@@ -425,11 +508,26 @@ private:
     }
 
     void set_focus(int ci, bool raise) {
-        focus[ws] = ci;
         auto& cs = clients[ws];
+        bool cleared_fullscreen = false;
+        if (ci >= 0 && ci < static_cast<int>(cs.size()) && ci != focus[ws]) {
+            for (size_t i = 0; i < cs.size(); ++i) {
+                if (static_cast<int>(i) != ci && cs[i].fullscreen) {
+                    cs[i].fullscreen = false;
+                    cleared_fullscreen = true;
+                    if (cs[i].floating && cs[i].fs_saved.w > 0 && cs[i].fs_saved.h > 0) {
+                        cs[i].r = clamp_float(cs[i].fs_saved);
+                    }
+                }
+            }
+        }
+        focus[ws] = ci;
+        if (cleared_fullscreen) {
+            rearrange(raise);
+            return;
+        }
         for (size_t i = 0; i < cs.size(); ++i) {
-            unsigned long col = (static_cast<int>(i) == ci) ? slwm_cfg::default_theme.border_focused
-                                                             : slwm_cfg::default_theme.border_unfocused;
+            const unsigned long col = (static_cast<int>(i) == ci) ? slwm_cfg::border_focused : slwm_cfg::border_unfocused;
             XSetWindowBorder(dpy, cs[i].win, px(col));
         }
         if (ci >= 0 && ci < static_cast<int>(cs.size())) {
@@ -448,61 +546,29 @@ private:
         } else {
             XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);
         }
+        if (scrolling()) {
+            layout_scroll(tiled_ids(), usable());
+        }
         restack(raise);
         draw_bar();
     }
 
-    void apply_fullscreen(const Loc& loc, bool on) {
-        Client& c = clients[loc.ws][loc.idx];
-        c.fullscreen = on;
-        if (on) {
-            XUngrabButton(dpy, AnyButton, AnyModifier, c.win);
-            XSetWindowBorderWidth(dpy, c.win, 0);
-            XMoveResizeWindow(dpy, c.win, 0, 0, static_cast<unsigned int>(sw), static_cast<unsigned int>(sh));
-            send_notify(c.win, 0, 0, sw, sh, 0);
-            c.r = {0, 0, sw, sh};
-            if (net_state != None && net_fs != None)
-                XChangeProperty(dpy, c.win, net_state, XA_ATOM, 32, PropModeReplace,
-                                reinterpret_cast<const unsigned char*>(&net_fs), 1);
-        } else {
-            grab_btns(c.win);
-            XSetWindowBorderWidth(dpy, c.win, static_cast<unsigned int>(std::max(0, slwm_cfg::border_width)));
-            if (net_state != None) XDeleteProperty(dpy, c.win, net_state);
-        }
-    }
-
-    void set_fullscreen(const Loc& loc, bool on) {
-        if (!loc) return;
-        Client& c = clients[loc.ws][loc.idx];
-        if (c.fullscreen == on) return;
-        apply_fullscreen(loc, on);
-        if (loc.ws == ws) rearrange(true);
-    }
-
-    void toggle_fullscreen() {
-        const int ci = focus[ws];
-        if (ci >= 0) set_fullscreen({ws, ci}, !clients[ws][ci].fullscreen);
-    }
-
     void rearrange(bool raise) {
-        sync_borders();
+        const unsigned int bw = static_cast<unsigned int>(std::max(0, slwm_cfg::border_width));
+        for (auto& list : clients)
+            for (auto& c : list)
+                XSetWindowBorderWidth(dpy, c.win, bw);
+
         const Rect area = usable();
         auto& cs = clients[ws];
         const std::vector<int> ids = tiled_ids();
-        if (monocle()) {
-            for (int id : ids) set_geom({ws, id}, area);
-        } else if (bsp()) {
-            tile_bsp(ids, area, split_ratios[ws]);
+        if (scrolling()) {
+            layout_scroll(ids, area);
         } else {
-            tile_tiled(ids, area, split_ratios[ws]);
+            tile_bsp(ids, 0, static_cast<int>(ids.size()), area);
         }
         for (size_t i = 0; i < cs.size(); ++i) {
-            if (cs[i].fullscreen) {
-                XSetWindowBorderWidth(dpy, cs[i].win, 0);
-                XMoveResizeWindow(dpy, cs[i].win, 0, 0, static_cast<unsigned int>(sw), static_cast<unsigned int>(sh));
-                send_notify(cs[i].win, 0, 0, sw, sh, 0);
-                cs[i].r = {0, 0, sw, sh};
-            } else if (cs[i].floating) {
+            if (cs[i].floating) {
                 if (cs[i].r.w <= 0 || cs[i].r.h <= 0) {
                     cs[i].r = {area.x + area.w / 6, area.y + area.h / 6,
                                std::max(slwm_cfg::float_min_w, slwm_cfg::float_default_w),
@@ -512,14 +578,26 @@ private:
                 set_geom({ws, static_cast<int>(i)}, cs[i].r);
             }
         }
-        if (focus[ws] >= 0 && focus[ws] < static_cast<int>(cs.size())) set_focus(focus[ws], raise);
-        else { restack(raise); draw_bar(); }
+        for (size_t i = 0; i < cs.size(); ++i) {
+            if (!cs[i].fullscreen) continue;
+            XSetWindowBorderWidth(dpy, cs[i].win, 0);
+            cs[i].r = {0, 0, sw, sh};
+            XMoveResizeWindow(dpy, cs[i].win, 0, 0, static_cast<unsigned int>(sw), static_cast<unsigned int>(sh));
+            send_notify(cs[i].win, 0, 0, sw, sh, 0);
+        }
+        if (focus[ws] >= 0 && focus[ws] < static_cast<int>(cs.size())) {
+            set_focus(focus[ws], raise);
+        } else {
+            focus[ws] = -1;
+            XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);
+            restack(raise);
+            draw_bar();
+        }
         XFlush(dpy);
     }
 
     void grab_btns(Window w) {
         XUngrabButton(dpy, AnyButton, AnyModifier, w);
-        XGrabButton(dpy, AnyButton, AnyModifier, w, False, ButtonPressMask, GrabModeSync, GrabModeAsync, None, None);
         constexpr unsigned int locks[] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
         for (unsigned int lk : locks) {
             XGrabButton(dpy, Button1, slwm_cfg::MOD | lk, w, False,
@@ -533,19 +611,47 @@ private:
         XUngrabKey(dpy, AnyKey, AnyModifier, root);
         constexpr unsigned int locks[] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
         for (const auto& kb : slwm_cfg::keybinds) {
-            KeyCode kc = XKeysymToKeycode(dpy, kb.sym);
+            if (kb.sym == NoSymbol || kb.action == slwm_cfg::Action::Noop) continue;
+            const KeyCode kc = XKeysymToKeycode(dpy, kb.sym);
             if (!kc) continue;
-            for (unsigned int lk : locks) XGrabKey(dpy, kc, kb.mods | lk, root, True, GrabModeAsync, GrabModeAsync);
+            for (unsigned int lk : locks) {
+                XGrabKey(dpy, kc, kb.mods | lk, root, True, GrabModeAsync, GrabModeAsync);
+            }
         }
     }
 
+    void on_mapping(const XMappingEvent& e) {
+        if (e.request == MappingModifier || e.request == MappingKeyboard || e.request == MappingPointer) {
+            XRefreshKeyboardMapping(const_cast<XMappingEvent*>(&e));
+            if (e.request == MappingKeyboard || e.request == MappingModifier) {
+                grab_keys();
+            }
+        }
+    }
+
+    std::string get_title(Window w) const {
+        std::string t;
+        if (net_name != None) {
+            Atom type = None; int fmt = 0; unsigned long n = 0, left = 0; unsigned char* p = nullptr;
+            if (XGetWindowProperty(dpy, w, net_name, 0, 128, False, AnyPropertyType, &type, &fmt, &n, &left, &p) == Success && p) {
+                t.assign(reinterpret_cast<char*>(p), n);
+                XFree(p);
+            }
+        }
+        if (t.empty()) {
+            char* nm = nullptr;
+            if (XFetchName(dpy, w, &nm) && nm) { t = nm; XFree(nm); }
+        }
+        return t;
+    }
+
     void attach_client(Window w) {
-        XSelectInput(dpy, w, PropertyChangeMask);
+        XSelectInput(dpy, w, EnterWindowMask | PropertyChangeMask);
         grab_btns(w);
         Client c{};
         c.win = w;
         c.title = get_title(w);
-        c.floating = (mode == slwm_cfg::LayoutMode::Floating);
+        c.floating = (ws_mode[ws] == slwm_cfg::LayoutMode::Floating);
         XWindowAttributes wa{};
         const int bw = std::max(0, slwm_cfg::border_width);
         if (XGetWindowAttributes(dpy, w, &wa)) {
@@ -583,10 +689,17 @@ private:
 
     void go_ws(int n) {
         if (n < 0 || n >= slwm_cfg::WS_COUNT || n == ws) return;
-        for (auto& c : clients[ws]) { c.unmap_skip = 1; set_wm_state(c.win, IconicState); XUnmapWindow(dpy, c.win); }
-        prev_ws = ws;
+        const int old = ws;
         ws = n;
-        for (auto& c : clients[ws]) { set_wm_state(c.win, NormalState); XMapWindow(dpy, c.win); }
+        for (auto& c : clients[ws]) {
+            set_wm_state(c.win, NormalState);
+            XMapWindow(dpy, c.win);
+        }
+        for (auto& c : clients[old]) {
+            c.unmap_skip = 1;
+            set_wm_state(c.win, IconicState);
+            XUnmapWindow(dpy, c.win);
+        }
         rearrange(true);
     }
 
@@ -608,22 +721,6 @@ private:
     void set_wm_state(Window w, long st) {
         long data[2] = {st, None};
         XChangeProperty(dpy, w, wm_state, wm_state, 32, PropModeReplace, reinterpret_cast<unsigned char*>(data), 2);
-    }
-
-    std::string get_title(Window w) const {
-        std::string t;
-        if (net_name != None) {
-            Atom type = None; int fmt = 0; unsigned long n = 0, left = 0; unsigned char* p = nullptr;
-            if (XGetWindowProperty(dpy, w, net_name, 0, 128, False, AnyPropertyType, &type, &fmt, &n, &left, &p) == Success && p) {
-                t.assign(reinterpret_cast<char*>(p), n);
-                XFree(p);
-            }
-        }
-        if (t.empty()) {
-            char* nm = nullptr;
-            if (XFetchName(dpy, w, &nm) && nm) { t = nm; XFree(nm); }
-        }
-        return t;
     }
 
     void kill_client() {
@@ -649,74 +746,90 @@ private:
         }
     }
 
+    const char* layout_label() const {
+        if (focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size())) {
+            if (clients[ws][focus[ws]].floating) return slwm_cfg::symbol_floating;
+        }
+        if (ws_mode[ws] == slwm_cfg::LayoutMode::Scrolling) return slwm_cfg::symbol_scrolling;
+        if (ws_mode[ws] == slwm_cfg::LayoutMode::Floating) return slwm_cfg::symbol_floating;
+        return slwm_cfg::symbol_tiling;
+    }
+
+    static void utf8_pop_back(std::string& s) {
+        if (s.empty()) return;
+        size_t i = s.size() - 1;
+        while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
+        s.erase(i);
+    }
+
+    void draw_rect(int x, int y, int w, int h, XftColor* col, unsigned long gpx) {
+        if (w <= 0 || h <= 0) return;
+        if (xft_draw && col) {
+            XftDrawRect(xft_draw, col, x, y, static_cast<unsigned int>(w), static_cast<unsigned int>(h));
+        } else {
+            XSetForeground(dpy, bar_gc, px(gpx));
+            XFillRectangle(dpy, bar_pm, bar_gc, x, y, static_cast<unsigned int>(w), static_cast<unsigned int>(h));
+        }
+    }
+
     void draw_bar() {
-        if (bar_win == None) return;
-        if (xft_draw) XftDrawRect(xft_draw, &col_bg, 0, 0, static_cast<unsigned int>(sw), static_cast<unsigned int>(bar_h));
-        else { XSetForeground(dpy, bar_gc, px(slwm_cfg::default_theme.bar_bg)); XFillRectangle(dpy, bar_win, bar_gc, 0, 0, static_cast<unsigned int>(sw), static_cast<unsigned int>(bar_h)); }
+        if (bar_win == None || bar_pm == None) return;
+        const unsigned int bw = static_cast<unsigned int>(sw);
+        const unsigned int bh = static_cast<unsigned int>(bar_h);
+        draw_rect(0, 0, sw, bar_h, &col_bg, slwm_cfg::bar_bg);
 
         const int pad = std::max(4, slwm_cfg::bar_pad_h);
         const int y = xft_font ? ((bar_h - (xft_font->ascent + xft_font->descent)) / 2 + xft_font->ascent) : bar_h / 2 + 4;
         int x = 0;
+
         for (int i = 0; i < slwm_cfg::WS_COUNT; ++i) {
-            std::string tag = slwm_cfg::ws_names[i];
+            const std::string tag = slwm_cfg::ws_names[i];
             const int wtag = tw(tag) + 2 * pad;
             const bool cur = (i == ws);
-            if (xft_draw) XftDrawRect(xft_draw, cur ? &col_mode_bg : &col_bg, x, 0, static_cast<unsigned int>(wtag), static_cast<unsigned int>(bar_h));
-            else { XSetForeground(dpy, bar_gc, px(cur ? slwm_cfg::default_theme.bar_mode_bg : slwm_cfg::default_theme.bar_bg)); XFillRectangle(dpy, bar_win, bar_gc, x, 0, static_cast<unsigned int>(wtag), static_cast<unsigned int>(bar_h)); }
-            tx(tag, cur ? &col_mode : &col_tag, cur ? slwm_cfg::default_theme.bar_mode_fg : slwm_cfg::default_theme.bar_tag_fg, x + pad, y);
-            if (!cur && !clients[i].empty()) {
-                if (xft_draw) XftDrawRect(xft_draw, &col_mode_bg, x, 0, static_cast<unsigned int>(wtag), 2);
-                else { XSetForeground(dpy, bar_gc, px(slwm_cfg::default_theme.bar_mode_bg)); XFillRectangle(dpy, bar_win, bar_gc, x, 0, static_cast<unsigned int>(wtag), 2); }
+            const bool occ = !clients[i].empty();
+            if (cur) {
+                draw_rect(x, 0, wtag, bar_h, &col_act_bg, slwm_cfg::bar_active_bg);
+            }
+            tx(tag, cur ? &col_act_fg : (occ ? &col_fg : &col_tag), cur ? slwm_cfg::bar_active_fg : (occ ? slwm_cfg::bar_fg : slwm_cfg::bar_tag_fg), x + pad, y);
+            if (!cur && occ) {
+                draw_rect(x, 0, wtag, 2, &col_act_bg, slwm_cfg::bar_active_bg);
             }
             x += wtag;
         }
 
-        const char* ml = slwm_cfg::label_tiling;
-        if (focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size())) {
-            const Client& fc = clients[ws][focus[ws]];
-            if (fc.fullscreen) ml = slwm_cfg::label_fullscreen;
-            else if (fc.floating) ml = slwm_cfg::label_floating;
-            else if (monocle()) ml = slwm_cfg::label_monocle;
-        } else if (monocle()) ml = slwm_cfg::label_monocle;
-        else if (mode == slwm_cfg::LayoutMode::Floating) ml = slwm_cfg::label_floating;
-        else if (mode == slwm_cfg::LayoutMode::BSP) ml = slwm_cfg::label_bsp;
-        std::string mlabel = ml ? ml : "[]=";
-        mode_x = x;
-        mode_w = tw(mlabel) + 2 * pad;
-        if (xft_draw) XftDrawRect(xft_draw, &col_mode_bg, x, 0, static_cast<unsigned int>(mode_w), static_cast<unsigned int>(bar_h));
-        else { XSetForeground(dpy, bar_gc, px(slwm_cfg::default_theme.bar_mode_bg)); XFillRectangle(dpy, bar_win, bar_gc, x, 0, static_cast<unsigned int>(mode_w), static_cast<unsigned int>(bar_h)); }
-        tx(mlabel, &col_mode, slwm_cfg::default_theme.bar_mode_fg, x + pad, y);
-        x += mode_w;
+        const int sep_x = x + 2;
+        draw_rect(sep_x, 4, 1, std::max(1, bar_h - 8), &col_line, slwm_cfg::bar_line);
 
-        std::string right = status_text.empty() ? slwm_cfg::status_default : status_text;
-        const int rw = tw(right) + 2 * pad;
+        const std::string mlabel = layout_label();
+        const int label_gap = pad;
+        const int text_w = tw(mlabel);
+        const int text_h = xft_font ? (xft_font->ascent + xft_font->descent) : 12;
+        const int text_y = xft_font ? ((bar_h - text_h) / 2) : (bar_h - text_h) / 2;
+        mode_x = sep_x + 6;
+        mode_w = text_w;
+        draw_rect(mode_x, text_y, text_w, text_h, &col_act_bg, slwm_cfg::bar_active_bg);
+        tx(mlabel, &col_act_fg, slwm_cfg::bar_active_fg, mode_x, y);
+        x = mode_x + mode_w + label_gap;
+
+        const int rw = tw(status_text) + 2 * pad;
         const int sx = std::max(x, sw - rw);
-        if (sx < sw) {
-            if (xft_draw) XftDrawRect(xft_draw, &col_bg, sx, 0, static_cast<unsigned int>(sw - sx), static_cast<unsigned int>(bar_h));
-            else { XSetForeground(dpy, bar_gc, px(slwm_cfg::default_theme.bar_bg)); XFillRectangle(dpy, bar_win, bar_gc, sx, 0, static_cast<unsigned int>(sw - sx), static_cast<unsigned int>(bar_h)); }
-            tx(right, &col_stat, slwm_cfg::default_theme.bar_status_fg, sw - pad - tw(right), y);
+        if (!status_text.empty() && sx < sw) {
+            draw_rect(sx, 0, sw - sx, bar_h, &col_bg, slwm_cfg::bar_bg);
+            tx(status_text, &col_fg, slwm_cfg::bar_fg, sw - pad - tw(status_text), y);
         }
 
         std::string title;
-        if (focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size())) title = clients[ws][focus[ws]].title;
-        if (!title.empty() && sx > x + 2 * pad) {
-            while (!title.empty() && tw(title) > (sx - x - 2 * pad)) title.pop_back();
-            tx(title, &col_win, slwm_cfg::default_theme.bar_win_fg, x + pad, y);
+        if (focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size())) {
+            title = clients[ws][focus[ws]].title;
+        }
+        if (!title.empty() && sx > x + pad) {
+            while (!title.empty() && tw(title) > (sx - x - pad)) {
+                utf8_pop_back(title);
+            }
+            tx(title, &col_fg, slwm_cfg::bar_fg, x, y);
         }
 
-        const int ly = slwm_cfg::bar_bottom ? 0 : bar_h - 2;
-        if (xft_draw) XftDrawRect(xft_draw, &col_line, 0, ly, static_cast<unsigned int>(sw), 2);
-        else { XSetForeground(dpy, bar_gc, px(slwm_cfg::default_theme.bar_line_col)); XFillRectangle(dpy, bar_win, bar_gc, 0, ly, static_cast<unsigned int>(sw), 2); }
-    }
-
-    void focus_step(int dir) {
-        auto& cs = clients[ws];
-        if (cs.size() < 2) return;
-        const int n = static_cast<int>(cs.size());
-        const int cur = focus[ws];
-        const int next = cur < 0 ? (dir > 0 ? 0 : n - 1) : (cur + dir + n) % n;
-        set_focus(next, true);
-        XFlush(dpy);
+        XCopyArea(dpy, bar_pm, bar_win, bar_gc, 0, 0, bw, bh, 0, 0);
     }
 
     int directional(int dx, int dy) const {
@@ -746,26 +859,26 @@ private:
     void focus_dir(int dx, int dy) {
         const int cur = focus[ws];
         if (cur < 0) return;
-        if (monocle() && !clients[ws][cur].floating) {
+        if (scrolling() && !clients[ws][cur].floating) {
             const std::vector<int> ids = tiled_ids();
             auto it = std::find(ids.begin(), ids.end(), cur);
             if (it == ids.end() || ids.size() < 2) return;
             const int step = (dx > 0 || dy > 0) ? 1 : -1;
             const size_t pos = static_cast<size_t>(it - ids.begin());
             set_focus(ids[(pos + ids.size() + step) % ids.size()], true);
-            XFlush(dpy);
+            rearrange(true);
             return;
         }
         const int tgt = directional(dx, dy);
-        if (tgt >= 0) { set_focus(tgt, true); XFlush(dpy); }
+        if (tgt >= 0) set_focus(tgt, true);
     }
 
     void move_dir(int dx, int dy) {
         const int cur = focus[ws];
-        if (cur < 0 || clients[ws][cur].fullscreen) return;
+        if (cur < 0) return;
         if (clients[ws][cur].floating) {
             Rect r = clients[ws][cur].r;
-            const int st = std::max(1, slwm_cfg::float_move_step);
+            const int st = std::max(1, slwm_cfg::move_step);
             if (dx < 0) r.x -= st;
             if (dx > 0) r.x += st;
             if (dy < 0) r.y -= st;
@@ -773,10 +886,9 @@ private:
             clients[ws][cur].r = clamp_float(r);
             set_geom({ws, cur}, clients[ws][cur].r);
             set_focus(cur, true);
-            XFlush(dpy);
             return;
         }
-        if (monocle()) {
+        if (scrolling()) {
             const std::vector<int> ids = tiled_ids();
             auto it = std::find(ids.begin(), ids.end(), cur);
             if (it == ids.end() || ids.size() < 2) return;
@@ -795,32 +907,33 @@ private:
         rearrange(true);
     }
 
-    void resize_focused(int dx, int dy) {
+    void resize_dir(int dx, int dy) {
         const int ci = focus[ws];
-        if (ci < 0 || clients[ws][ci].fullscreen) return;
+        if (ci < 0) return;
         if (clients[ws][ci].floating) {
+            const int st = std::max(4, slwm_cfg::resize_step);
             Rect r = clients[ws][ci].r;
-            r.w = std::max(slwm_cfg::float_min_w, r.w + dx * slwm_cfg::float_resize_step);
-            r.h = std::max(slwm_cfg::float_min_h, r.h + dy * slwm_cfg::float_resize_step);
+            r.w = std::max(slwm_cfg::float_min_w, r.w + dx * st);
+            r.h = std::max(slwm_cfg::float_min_h, r.h + dy * st);
             clients[ws][ci].r = clamp_float(r);
             set_geom({ws, ci}, clients[ws][ci].r);
             set_focus(ci, true);
-            XFlush(dpy);
             return;
         }
-        if (monocle()) return;
-        const std::vector<int> ids = tiled_ids();
-        if (ids.size() < 2) return;
-        if (dx == 0) return;
-        split_ratios[ws] = std::clamp(
-            split_ratios[ws] + dx * slwm_cfg::split_ratio_step,
-            slwm_cfg::split_ratio_min,
-            slwm_cfg::split_ratio_max
-        );
+        if (scrolling()) {
+            const double delta = (dx != 0 ? dx : dy) * slwm_cfg::scroll_step;
+            ws_scroll_ratio[ws] = std::clamp(ws_scroll_ratio[ws] + delta, 0.1, 1.0);
+            rearrange(true);
+            set_focus(ci, true);
+            return;
+        }
+        const double delta = (dx != 0 ? dx : dy) * slwm_cfg::split_step;
+        ws_ratio[ws] = std::clamp(ws_ratio[ws] + delta, 0.15, 0.85);
         rearrange(true);
+        set_focus(ci, true);
     }
 
-    void position_float_window(int idx) {
+    void center_float(int idx) {
         auto& cs = clients[ws];
         if (idx < 0 || idx >= static_cast<int>(cs.size())) return;
         Client& c = cs[idx];
@@ -836,130 +949,118 @@ private:
     }
 
     void set_mode(slwm_cfg::LayoutMode m) {
-        mode = m;
-        if (mode == slwm_cfg::LayoutMode::Floating) {
-            for (auto& c : clients[ws]) {
-                if (!c.fullscreen) c.floating = true;
-            }
-            rearrange(true);
-            if (focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size())) {
-                position_float_window(focus[ws]);
-                set_focus(focus[ws], true);
-            }
-        } else if (bsp()) {
-            rearrange(true);
-        } else {
-            for (auto& c : clients[ws]) {
-                if (!c.fullscreen) c.floating = false;
-            }
-            rearrange(true);
+        ws_mode[ws] = m;
+        const bool fl = (ws_mode[ws] == slwm_cfg::LayoutMode::Floating);
+        for (auto& c : clients[ws]) c.floating = fl;
+        rearrange(true);
+        if (fl && focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size())) {
+            center_float(focus[ws]);
+            set_focus(focus[ws], true);
         }
     }
 
-    void toggle_mode() {
-        if (mode == slwm_cfg::LayoutMode::Tiling) set_mode(slwm_cfg::LayoutMode::BSP);
-        else if (mode == slwm_cfg::LayoutMode::BSP) set_mode(slwm_cfg::LayoutMode::Floating);
-        else if (mode == slwm_cfg::LayoutMode::Floating) set_mode(slwm_cfg::LayoutMode::Monocle);
-        else set_mode(slwm_cfg::LayoutMode::Tiling);
-        XFlush(dpy);
-    }
-
-    void toggle_tile_float() {
+    void toggle_float() {
         auto& cs = clients[ws];
         const int ci = focus[ws];
-        if (ci >= 0 && ci < static_cast<int>(cs.size()) && !cs[ci].fullscreen) {
+        if (ci >= 0 && ci < static_cast<int>(cs.size())) {
             if (cs[ci].floating) {
                 cs[ci].floating = false;
-                if (mode == slwm_cfg::LayoutMode::Floating) mode = slwm_cfg::LayoutMode::Tiling;
-                else if (mode == slwm_cfg::LayoutMode::BSP) mode = slwm_cfg::LayoutMode::Tiling;
+                if (ws_mode[ws] == slwm_cfg::LayoutMode::Floating) ws_mode[ws] = slwm_cfg::LayoutMode::Tiling;
                 rearrange(true);
                 set_focus(ci, true);
             } else {
                 cs[ci].floating = true;
                 rearrange(true);
-                position_float_window(ci);
+                center_float(ci);
                 set_focus(ci, true);
             }
-            XFlush(dpy);
             return;
         }
-        if (mode == slwm_cfg::LayoutMode::Floating) set_mode(slwm_cfg::LayoutMode::Tiling);
-        else if (mode == slwm_cfg::LayoutMode::BSP) set_mode(slwm_cfg::LayoutMode::Tiling);
-        else set_mode(slwm_cfg::LayoutMode::Floating);
-        XFlush(dpy);
+        set_mode(ws_mode[ws] == slwm_cfg::LayoutMode::Floating ? slwm_cfg::LayoutMode::Tiling : slwm_cfg::LayoutMode::Floating);
     }
 
-    void reset_defaults() {
-        slwm_cfg::gap_inner = slwm_cfg::DEFAULT_GAP_INNER;
-        slwm_cfg::gap_outer = slwm_cfg::DEFAULT_GAP_OUTER;
-        slwm_cfg::border_width = slwm_cfg::DEFAULT_BORDER_WIDTH;
-        gaps_enabled = true;
-        split_ratios[ws] = slwm_cfg::split_ratio_default;
-        mode = slwm_cfg::default_mode;
-        for (auto& c : clients[ws]) {
-            if (!c.fullscreen) c.floating = (mode == slwm_cfg::LayoutMode::Floating);
+    void toggle_fullscreen() {
+        const int ci = focus[ws];
+        if (ci < 0 || ci >= static_cast<int>(clients[ws].size())) return;
+        Client& c = clients[ws][ci];
+        c.fullscreen = !c.fullscreen;
+        if (c.fullscreen) {
+            c.fs_saved = c.r;
+        } else if (c.floating && c.fs_saved.w > 0 && c.fs_saved.h > 0) {
+            c.r = clamp_float(c.fs_saved);
         }
         rearrange(true);
     }
 
+    void toggle_mode() {
+        if (ws_mode[ws] == slwm_cfg::LayoutMode::Tiling) set_mode(slwm_cfg::LayoutMode::Floating);
+        else if (ws_mode[ws] == slwm_cfg::LayoutMode::Floating) set_mode(slwm_cfg::LayoutMode::Scrolling);
+        else set_mode(slwm_cfg::LayoutMode::Tiling);
+    }
+
     void exec_action(const slwm_cfg::KeyBind& kb) {
         switch (kb.action) {
-        case slwm_cfg::Action::ActNone: break;
-        case slwm_cfg::Action::SpawnTerminal: run_cmd(slwm_cfg::terminal); break;
-        case slwm_cfg::Action::SpawnLauncher: run_cmd(slwm_cfg::launcher); break;
-        case slwm_cfg::Action::SpawnCustom: run_cmd(kb.cmd); break;
-        case slwm_cfg::Action::CloseWindow: kill_client(); break;
-        case slwm_cfg::Action::ResetDefaults: reset_defaults(); break;
-        case slwm_cfg::Action::QuitWM: alive = false; break;
-        case slwm_cfg::Action::PrevWorkspace: go_ws(prev_ws); break;
-        case slwm_cfg::Action::WorkspaceSwitch: go_ws(kb.arg_int); break;
-        case slwm_cfg::Action::WorkspaceMove: send_ws(kb.arg_int); break;
-        case slwm_cfg::Action::ToggleFullscreen: toggle_fullscreen(); break;
-        case slwm_cfg::Action::ToggleBar:
-            bar_visible = !bar_visible;
-            if (bar_visible) XMapRaised(dpy, bar_win); else XUnmapWindow(dpy, bar_win);
-            rearrange(false);
-            break;
-        case slwm_cfg::Action::ToggleMonocle: set_mode(mode == slwm_cfg::LayoutMode::Monocle ? slwm_cfg::LayoutMode::Tiling : slwm_cfg::LayoutMode::Monocle); break;
-        case slwm_cfg::Action::ToggleTileFloat: toggle_tile_float(); break;
-        case slwm_cfg::Action::ModeCycle: toggle_mode(); break;
-        case slwm_cfg::Action::FocusNext: focus_step(1); break;
-        case slwm_cfg::Action::FocusPrev: focus_step(-1); break;
-        case slwm_cfg::Action::FocusLeft: focus_dir(-1, 0); break;
-        case slwm_cfg::Action::FocusRight: focus_dir(1, 0); break;
-        case slwm_cfg::Action::FocusUp: focus_dir(0, -1); break;
-        case slwm_cfg::Action::FocusDown: focus_dir(0, 1); break;
-        case slwm_cfg::Action::SwapLeft: move_dir(-1, 0); break;
-        case slwm_cfg::Action::SwapRight: move_dir(1, 0); break;
-        case slwm_cfg::Action::SwapUp: move_dir(0, -1); break;
-        case slwm_cfg::Action::SwapDown: move_dir(0, 1); break;
-        case slwm_cfg::Action::ResizeWider: resize_focused(1, 0); break;
-        case slwm_cfg::Action::ResizeNarrower: resize_focused(-1, 0); break;
-        case slwm_cfg::Action::ResizeTaller: resize_focused(0, 1); break;
-        case slwm_cfg::Action::ResizeShorter: resize_focused(0, -1); break;
-        case slwm_cfg::Action::VolUp: run_cmd(slwm_cfg::vol_up); break;
-        case slwm_cfg::Action::VolDown: run_cmd(slwm_cfg::vol_down); break;
-        case slwm_cfg::Action::VolMute: run_cmd(slwm_cfg::vol_mute); break;
+            case slwm_cfg::Action::Noop: break;
+            case slwm_cfg::Action::SpawnTerminal: run_cmd(slwm_cfg::terminal); break;
+            case slwm_cfg::Action::SpawnLauncher: run_cmd(slwm_cfg::launcher); break;
+            case slwm_cfg::Action::CloseWindow: kill_client(); break;
+            case slwm_cfg::Action::QuitWM: alive = false; break;
+            case slwm_cfg::Action::WorkspaceSwitch: go_ws(kb.arg); break;
+            case slwm_cfg::Action::WorkspaceMove: send_ws(kb.arg); break;
+            case slwm_cfg::Action::ToggleBar:
+                bar_visible = !bar_visible;
+                if (bar_visible) {
+                    XMapRaised(dpy, bar_win);
+                    apply_bar_properties();
+                } else {
+                    XUnmapWindow(dpy, bar_win);
+                    if (bar_line_win != None) XUnmapWindow(dpy, bar_line_win);
+                    update_bar_struts();
+                }
+                rearrange(false);
+                break;
+
+            case slwm_cfg::Action::ToggleFloat: toggle_float(); break;
+            case slwm_cfg::Action::ToggleFullscreen: toggle_fullscreen(); break;
+            case slwm_cfg::Action::ModeCycle: toggle_mode(); break;
+            case slwm_cfg::Action::FocusLeft: focus_dir(-1, 0); break;
+            case slwm_cfg::Action::FocusRight: focus_dir(1, 0); break;
+            case slwm_cfg::Action::FocusUp: focus_dir(0, -1); break;
+            case slwm_cfg::Action::FocusDown: focus_dir(0, 1); break;
+            case slwm_cfg::Action::MoveLeft: move_dir(-1, 0); break;
+            case slwm_cfg::Action::MoveRight: move_dir(1, 0); break;
+            case slwm_cfg::Action::MoveUp: move_dir(0, -1); break;
+            case slwm_cfg::Action::MoveDown: move_dir(0, 1); break;
+            case slwm_cfg::Action::ResizeWider: resize_dir(1, 0); break;
+            case slwm_cfg::Action::ResizeNarrower: resize_dir(-1, 0); break;
+            case slwm_cfg::Action::ResizeTaller: resize_dir(0, 1); break;
+            case slwm_cfg::Action::ResizeShorter: resize_dir(0, -1); break;
         }
     }
 
-    void drag_window(const Loc& loc, int sx, int sy) {
-        if (XGrabPointer(dpy, root, False, PointerMotionMask | ButtonReleaseMask, GrabModeAsync, GrabModeAsync, None, cursor, CurrentTime) != GrabSuccess) return;
-        const Window target_win = clients[loc.ws][loc.idx].win;
+    void drag_mouse(const Loc& loc, int sx, int sy, bool resize) {
+        if (XGrabPointer(dpy, root, False, PointerMotionMask | ButtonReleaseMask,
+                         GrabModeAsync, GrabModeAsync, None, cursor, CurrentTime) != GrabSuccess) return;
+        const Window target = clients[loc.ws][loc.idx].win;
         const Rect orig = clients[loc.ws][loc.idx].r;
         XEvent ev;
         for (;;) {
             XNextEvent(dpy, &ev);
             if (ev.type == MotionNotify) {
                 while (XCheckTypedEvent(dpy, MotionNotify, &ev)) {}
-                const Loc cur_loc = locate(target_win);
-                if (!cur_loc) break;
+                const Loc cur = locate(target);
+                if (!cur) break;
                 Rect r = orig;
-                r.x = orig.x + (ev.xmotion.x_root - sx);
-                r.y = orig.y + (ev.xmotion.y_root - sy);
-                clients[cur_loc.ws][cur_loc.idx].r = clamp_float(r);
-                set_geom(cur_loc, clients[cur_loc.ws][cur_loc.idx].r);
-                set_focus(cur_loc.idx, true);
+                if (resize) {
+                    r.w = std::max(slwm_cfg::float_min_w, orig.w + (ev.xmotion.x_root - sx));
+                    r.h = std::max(slwm_cfg::float_min_h, orig.h + (ev.xmotion.y_root - sy));
+                } else {
+                    r.x = orig.x + (ev.xmotion.x_root - sx);
+                    r.y = orig.y + (ev.xmotion.y_root - sy);
+                }
+                clients[cur.ws][cur.idx].r = clamp_float(r);
+                set_geom(cur, clients[cur.ws][cur.idx].r);
+                if (cur.ws == ws) set_focus(cur.idx, true);
             } else if (ev.type == ButtonRelease) {
                 break;
             } else {
@@ -967,37 +1068,8 @@ private:
             }
         }
         XUngrabPointer(dpy, CurrentTime);
-        const Loc end_loc = locate(target_win);
-        if (end_loc) set_focus(end_loc.idx, true);
-        XFlush(dpy);
-    }
-
-    void drag_resize(const Loc& loc, int sx, int sy) {
-        if (XGrabPointer(dpy, root, False, PointerMotionMask | ButtonReleaseMask, GrabModeAsync, GrabModeAsync, None, cursor, CurrentTime) != GrabSuccess) return;
-        const Window target_win = clients[loc.ws][loc.idx].win;
-        const Rect orig = clients[loc.ws][loc.idx].r;
-        XEvent ev;
-        for (;;) {
-            XNextEvent(dpy, &ev);
-            if (ev.type == MotionNotify) {
-                while (XCheckTypedEvent(dpy, MotionNotify, &ev)) {}
-                const Loc cur_loc = locate(target_win);
-                if (!cur_loc) break;
-                Rect r = orig;
-                r.w = std::max(40, orig.w + (ev.xmotion.x_root - sx));
-                r.h = std::max(40, orig.h + (ev.xmotion.y_root - sy));
-                clients[cur_loc.ws][cur_loc.idx].r = clamp_float(r);
-                set_geom(cur_loc, clients[cur_loc.ws][cur_loc.idx].r);
-                set_focus(cur_loc.idx, true);
-            } else if (ev.type == ButtonRelease) {
-                break;
-            } else {
-                dispatch(ev);
-            }
-        }
-        XUngrabPointer(dpy, CurrentTime);
-        const Loc end_loc = locate(target_win);
-        if (end_loc) set_focus(end_loc.idx, true);
+        const Loc end_loc = locate(target);
+        if (end_loc && end_loc.ws == ws) set_focus(end_loc.idx, true);
         XFlush(dpy);
     }
 
@@ -1015,47 +1087,28 @@ private:
         }
         const Window w = (b.subwindow != None && b.window == root) ? b.subwindow : b.window;
         const Loc loc = locate_inside(w);
-        if (!loc || loc.ws != ws) { XAllowEvents(dpy, ReplayPointer, b.time); XFlush(dpy); return; }
+        if (!loc || loc.ws != ws) return;
         const int ci = loc.idx;
         const unsigned int m = clean_mods(b.state);
-        const bool drag_move = (b.button == Button1 && m == slwm_cfg::MOD);
-        const bool do_resize = (b.button == Button3 && m == slwm_cfg::MOD);
-        if (!drag_move && !do_resize) {
-            XAllowEvents(dpy, ReplayPointer, b.time);
-            if (ci != focus[ws]) set_focus(ci, true);
-            XFlush(dpy);
-            return;
-        }
+        const bool move_b = (b.button == Button1 && m == slwm_cfg::MOD);
+        const bool size_b = (b.button == Button3 && m == slwm_cfg::MOD);
+        if (!move_b && !size_b) return;
         set_focus(ci, true);
-        if (clients[ws][ci].fullscreen) return;
         if (!clients[ws][ci].floating) {
             clients[ws][ci].floating = true;
             rearrange(true);
             set_focus(ci, true);
         }
-        if (do_resize) drag_resize(loc, b.x_root, b.y_root);
-        else drag_window(loc, b.x_root, b.y_root);
+        drag_mouse(loc, b.x_root, b.y_root, size_b);
         set_focus(ci, true);
     }
 
     void on_key(const XKeyEvent& k) {
-        KeySym sym = XkbKeycodeToKeysym(dpy, k.keycode, 0, 0);
+        const KeySym sym = XkbKeycodeToKeysym(dpy, k.keycode, 0, 0);
         const unsigned int m = clean_mods(k.state);
         for (const auto& kb : slwm_cfg::keybinds) {
             if (kb.sym == sym && clean_mods(kb.mods) == m) { exec_action(kb); return; }
         }
-    }
-
-    bool check_fullscreen_prop(Window w) const {
-        if (net_state == None || net_fs == None) return false;
-        Atom type = None; int fmt = 0; unsigned long n = 0, left = 0; unsigned char* p = nullptr;
-        bool fs = false;
-        if (XGetWindowProperty(dpy, w, net_state, 0, 16, False, XA_ATOM, &type, &fmt, &n, &left, &p) == Success && p) {
-            const Atom* a = reinterpret_cast<const Atom*>(p);
-            for (unsigned long i = 0; i < n; ++i) if (a[i] == net_fs) { fs = true; break; }
-            XFree(p);
-        }
-        return fs;
     }
 
     void on_map(const XMapRequestEvent& e) {
@@ -1066,8 +1119,6 @@ private:
         set_wm_state(e.window, NormalState);
         XMapWindow(dpy, e.window);
         XRaiseWindow(dpy, e.window);
-        const Loc loc = locate(e.window);
-        if (loc && check_fullscreen_prop(e.window)) { set_fullscreen(loc, true); return; }
         rearrange(true);
     }
 
@@ -1088,15 +1139,15 @@ private:
         if (loc.ws == ws) rearrange(false); else draw_bar();
     }
 
-    void on_cfg(const XConfigureRequestEvent& e) {
+    void on_cfg_request(const XConfigureRequestEvent& e) {
         const Loc loc = locate(e.window);
         const int bw = std::max(0, slwm_cfg::border_width);
         if (loc) {
             Client& c = clients[loc.ws][loc.idx];
-            if (c.fullscreen) { send_notify(e.window, 0, 0, sw, sh, 0); XFlush(dpy); return; }
             if (!c.floating) {
                 send_notify(e.window, c.r.x, c.r.y, std::max(1, c.r.w - 2 * bw), std::max(1, c.r.h - 2 * bw), bw);
-                XFlush(dpy); return;
+                XFlush(dpy);
+                return;
             }
             if (e.value_mask & CWX) c.r.x = e.x;
             if (e.value_mask & CWY) c.r.y = e.y;
@@ -1108,60 +1159,106 @@ private:
             return;
         }
         XWindowChanges wc{};
-        wc.x = e.x; wc.y = e.y; wc.width = e.width; wc.height = e.height;
-        wc.border_width = e.border_width; wc.sibling = e.above; wc.stack_mode = e.detail;
+        wc.x = e.x;
+        wc.y = e.y;
+        wc.width = e.width;
+        wc.height = e.height;
+        wc.border_width = e.border_width;
+        wc.sibling = e.above;
+        wc.stack_mode = e.detail;
         XConfigureWindow(dpy, e.window, static_cast<unsigned int>(e.value_mask), &wc);
         XFlush(dpy);
     }
 
-    void on_client(const XClientMessageEvent& e) {
-        if (e.message_type == net_state && (e.data.l[1] == static_cast<long>(net_fs) || e.data.l[2] == static_cast<long>(net_fs))) {
-            const Loc loc = locate(e.window);
-            if (!loc) return;
-            const long action = e.data.l[0];
-            const bool cur = clients[loc.ws][loc.idx].fullscreen;
-            bool on = cur;
-            if (action == 0) on = false; else if (action == 1) on = true; else if (action == 2) on = !cur;
-            set_fullscreen(loc, on);
-            XFlush(dpy);
+    void on_configure_notify(const XConfigureEvent& e) {
+        if (e.window != root) return;
+        const int ns = e.width;
+        const int nh = e.height;
+        if (ns == sw && nh == sh) return;
+        sw = ns;
+        sh = nh;
+        if (bar_win != None) {
+            XMoveResizeWindow(dpy, bar_win, 0, bar_y(), static_cast<unsigned int>(sw), static_cast<unsigned int>(bar_h));
+            create_bar_drawable();
+            apply_bar_properties();
         }
+        rearrange(false);
     }
 
     void on_prop(const XPropertyEvent& e) {
-        if (e.window == root && e.atom == XA_WM_NAME) { update_status(); draw_bar(); XFlush(dpy); return; }
+        if (e.window == root && (e.atom == XA_WM_NAME || e.atom == net_name)) {
+            update_status();
+            draw_bar();
+            XFlush(dpy);
+            return;
+        }
         if (e.atom == XA_WM_NAME || e.atom == net_name) {
             const Loc loc = locate(e.window);
             if (loc) {
                 clients[loc.ws][loc.idx].title = get_title(e.window);
-                if (loc.ws == ws && loc.idx == focus[ws]) { draw_bar(); XFlush(dpy); }
-            }
-            return;
-        }
-        if (e.atom == net_state) {
-            const Loc loc = locate(e.window);
-            if (loc) {
-                const bool fs = check_fullscreen_prop(e.window);
-                if (fs != clients[loc.ws][loc.idx].fullscreen) set_fullscreen(loc, fs);
+                if (loc.ws == ws && loc.idx == focus[ws]) {
+                    draw_bar();
+                    XFlush(dpy);
+                }
             }
         }
     }
 
+    void on_enter(const XCrossingEvent& e) {
+        if (e.mode != NotifyNormal || e.detail == NotifyInferior) return;
+        const Loc loc = locate(e.window);
+        if (loc && loc.ws == ws && loc.idx != focus[ws]) set_focus(loc.idx, false);
+    }
+
     void on_expose(const XExposeEvent& e) {
-        if (e.window == bar_win && e.count == 0) { draw_bar(); XFlush(dpy); }
+        if (e.window == bar_win && e.count == 0) {
+            draw_bar();
+            XFlush(dpy);
+            return;
+        }
+        if (e.window == bar_line_win && e.count == 0) {
+            XClearWindow(dpy, bar_line_win);
+            XFlush(dpy);
+        }
     }
 
     void dispatch(const XEvent& e) {
         switch (e.type) {
-        case KeyPress: on_key(e.xkey); break;
-        case ButtonPress: on_btn(e.xbutton); break;
-        case MapRequest: on_map(e.xmaprequest); break;
-        case DestroyNotify: on_destroy(e.xdestroywindow); break;
-        case UnmapNotify: on_unmap(e.xunmap); break;
-        case ConfigureRequest: on_cfg(e.xconfigurerequest); break;
-        case ClientMessage: on_client(e.xclient); break;
-        case PropertyNotify: on_prop(e.xproperty); break;
-        case Expose: on_expose(e.xexpose); break;
-        default: break;
+            case KeyPress:
+                on_key(e.xkey);
+                break;
+            case ButtonPress:
+                on_btn(e.xbutton);
+                break;
+            case MapRequest:
+                on_map(e.xmaprequest);
+                break;
+            case DestroyNotify:
+                on_destroy(e.xdestroywindow);
+                break;
+            case UnmapNotify:
+                on_unmap(e.xunmap);
+                break;
+            case ConfigureRequest:
+                on_cfg_request(e.xconfigurerequest);
+                break;
+            case ConfigureNotify:
+                on_configure_notify(e.xconfigure);
+                break;
+            case PropertyNotify:
+                on_prop(e.xproperty);
+                break;
+            case EnterNotify:
+                on_enter(e.xcrossing);
+                break;
+            case Expose:
+                on_expose(e.xexpose);
+                break;
+            case MappingNotify:
+                on_mapping(e.xmapping);
+                break;
+            default:
+                break;
         }
     }
 };
