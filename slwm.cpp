@@ -882,7 +882,7 @@ private:
                 r.y = orig.y + (ev.xmotion.y_root - sy);
                 clients[cur_loc.ws][cur_loc.idx].r = clamp_float(r);
                 set_geom(cur_loc, clients[cur_loc.ws][cur_loc.idx].r);
-                if (cur_loc.ws == ws) set_focus(cur_loc.idx, true);
+                set_focus(cur_loc.idx, true);
             } else if (ev.type == ButtonRelease) {
                 break;
             } else {
@@ -891,7 +891,7 @@ private:
         }
         XUngrabPointer(dpy, CurrentTime);
         const Loc end_loc = locate(target_win);
-        if (end_loc && end_loc.ws == ws) set_focus(end_loc.idx, true);
+        if (end_loc) set_focus(end_loc.idx, true);
         XFlush(dpy);
     }
 
@@ -911,7 +911,7 @@ private:
                 r.h = std::max(40, orig.h + (ev.xmotion.y_root - sy));
                 clients[cur_loc.ws][cur_loc.idx].r = clamp_float(r);
                 set_geom(cur_loc, clients[cur_loc.ws][cur_loc.idx].r);
-                if (cur_loc.ws == ws) set_focus(cur_loc.idx, true);
+                set_focus(cur_loc.idx, true);
             } else if (ev.type == ButtonRelease) {
                 break;
             } else {
@@ -920,7 +920,7 @@ private:
         }
         XUngrabPointer(dpy, CurrentTime);
         const Loc end_loc = locate(target_win);
-        if (end_loc && end_loc.ws == ws) set_focus(end_loc.idx, true);
+        if (end_loc) set_focus(end_loc.idx, true);
         XFlush(dpy);
     }
 
