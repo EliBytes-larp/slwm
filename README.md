@@ -114,5 +114,7 @@ make            # build and install to $(PREFIX)/bin (default: /usr/local/bin)
 make clean      # remove built files
 make slwm       # build ./slwm only
 ```
+single command : (sudo make && sudo make clean install) to build.
+```
 
 After building, add `exec slwm` to your `~/.xinitrc` and log out/in to start slwm.
