@@ -1,182 +1,65 @@
 # slwm
 
-`slwm` is a small X11 window manager written in C++ using Xlib + Xft. It is
-configured entirely through `slwm.hpp`: change a value, run `make`, and restart
-the window manager. No separate config parser and no runtime reload system.
+A small X11 window manager written in C++ with Xlib + Xft. Configured entirely through `slwm.hpp`: edit a value, run `make`, restart.
 
-## Features
-
-- **Four layouts** — tiling, floating, horizontal scrolling, and monocle. Each
-  workspace remembers its own layout.
-- **Nine workspaces** with numeric tags (`1`–`9`).
-- **Gruvbox Dark theme** — exact Gruvbox hex colors are defined in `slwm.hpp`.
-- **Global font setting** — one font pattern controls the status bar, tags, mode
-  badge, title, and the dmenu launcher.
-- **Fullscreen everywhere** — `MOD + f` works in tiling, floating, scrolling,
-  and monocle layouts.
-- **Monocle focus handling** — switching windows in monocle also focuses and
-  raises the selected window.
-- **Status bar** — workspace tags, current layout badge, focused window title,
-  and optional root-window status text.
-- **Mouse support** — drag floating windows with `MOD + Left Click`, resize with
-  `MOD + Right Click`.
-- **Click-to-focus** — normal clicks still reach the application after focus is
-  updated.
-
-## Requirements
-
-### Build dependencies
-
-- `g++` or `clang++`
-- `make`
-- `pkg-config` (optional; the Makefile has a fallback)
-- `libx11`
-- `libxft`
-- `fontconfig`
-
-### Runtime commands
-
-Defaults are defined in `slwm.hpp` and can be changed there:
-
-| Program | Used for | Default keybind |
-| --- | --- | --- |
-| `xterm` | Terminal | `MOD + Return` |
-| `dmenu_run` | Application launcher | `MOD + s` |
-| `pcmanfm` | File manager | `MOD + e` |
-| `xsetroot` | Optional status text | — |
-| `wpctl` | Volume control (PipeWire) | Volume keys |
-
-## Build and install
+## Install
 
 ```sh
+git clone https://github.com/EliBytes-larp/slwm.git
+cd slwm
 make
+sudo make install
 ```
 
-Other targets:
+Dependencies: `g++`, `make`, and the X11, Xft, and fontconfig development headers.
 
-```sh
-make clean
-make install          # installs to /usr/local/bin
-make install PREFIX=/usr
-make uninstall
-```
-
-The Makefile uses `pkg-config` for X11/Xft/fontconfig when available and falls
-back to `-lX11 -lXft -lfontconfig` otherwise.
+The Makefile also supports `make clean`, `make install PREFIX=/usr`, and `make uninstall`.
 
 ## Run
 
-Put this in `~/.xinitrc`:
+Add to `~/.xinitrc`:
 
 ```sh
 exec slwm
 ```
 
-To show text on the right side of the bar:
+Optional bar text via `xsetroot -name "..."` using a `MOD + s` launcher, `xterm` terminal, and `pcmanfm` file manager by default.
 
-```sh
-xsetroot -name "battery: 90% | 7:42 PM"
-```
+## Keybinds
 
-## Default keybinds
-
-`MOD` is Super/Windows (`Mod4`) by default.
+`MOD` is Super/Windows (`Mod4`).
 
 | Key | Action |
 | --- | --- |
-| `MOD + Return` | Open terminal |
-| `MOD + s` | Open application launcher |
-| `MOD + e` | Open file manager |
-| `MOD + Shift + q` | Close focused window |
+| `MOD + Return` | Terminal |
+| `MOD + s` | Launcher |
+| `MOD + e` | File manager |
+| `MOD + Shift + q` | Close window |
 | `MOD + Shift + e` | Quit slwm |
-| `MOD + b` | Toggle the bar |
+| `MOD + b` | Toggle bar |
 | `MOD + f` | Toggle fullscreen |
-| `MOD + Space` | Toggle focused window floating/tiled |
-| `MOD + Shift + Space` | Cycle layout: tiling → floating → scrolling → monocle |
-| `MOD + m` | Toggle monocle layout |
-| `MOD + Arrows` | Focus left/right/up/down |
-| `MOD + Shift + Arrows` | Move focused window |
-| `MOD + Ctrl + Arrows` | Resize window/split |
-| `MOD + Alt + Arrows` | Resize window/split |
-| `Volume Up/Down/Mute` | Adjust volume with `wpctl` |
+| `MOD + Space` | Toggle floating |
+| `MOD + Shift + Space` | Cycle layout |
+| `MOD + m` | Monocle layout |
+| `MOD + Arrows` | Focus |
+| `MOD + Shift + Arrows` | Move window |
+| `MOD + Ctrl/Alt + Arrows` | Resize |
 | `MOD + 1..9` | Switch workspace |
-| `MOD + Shift + 1..9` | Send focused window to workspace |
+| `MOD + Shift + 1..9` | Move window to workspace |
+| `Volume Up/Down/Mute` | Volume (`wpctl`) |
 
-### Mouse
-
-- `MOD + Left Click` drag: move a floating window.
-- `MOD + Right Click` drag: resize a floating window.
-- Plain click: focus the window and pass the click through to the application.
+Mouse: `MOD + Left` drag moves a floating window, `MOD + Right` drag resizes it, plain click focuses and passes through.
 
 ## Configuration
 
-Everything lives in `slwm.hpp`. The file is intentionally compact with short
-section comments.
-
-### Global font
-
-`font` is a single Xft/fontconfig font pattern used by the bar and passed to
-dmenu. Leave it empty to inherit the system font from X resources/fontconfig:
+Everything lives in `slwm.hpp`:
 
 ```cpp
 constexpr const char* font = "";
+constexpr const char* bar_bg = "#282828";
+constexpr const char* terminal = "xterm";
 ```
 
-Examples:
+Layouts are tiling, floating, scrolling, and monocle, each workspace remembering its own mode. Rebuild with `make` after editing.
 
-```cpp
-constexpr const char* font = "monospace:size=10";
-constexpr const char* font = "sans-serif:size=10";
-constexpr const char* font = "JetBrainsMono Nerd Font:size=10";
-constexpr const char* font = "Iosevka Nerd Font:pixelsize=14";
-```
-
-### Colors
-
-All colors are plain `0xRRGGBB` values. Edit them directly:
-
-```cpp
-constexpr unsigned long bar_bg = 0x282828;
-constexpr unsigned long bar_active_bg = 0xfabd2f;
-```
-
-### Commands
-
-- `terminal`
-- `launcher`
-- `file_manager`
-- `vol_up`, `vol_down`, `vol_mute`
-
-### Keybinds
-
-`keybinds` is a plain array. Add, remove, or reorder entries without changing a
-size constant. Each entry is:
-
-```cpp
-{MOD | SHIFT, XK_key, Action::Something, 0}
-```
-
-## Layout behavior
-
-- **Tiling** uses a binary split tree.
-- **Floating** puts windows above tiled windows and lets you drag/resize them.
-- **Scrolling** arranges tiled windows in a horizontal strip and keeps the
-  focused window visible.
-- **Monocle** gives every tiled window the same work area and raises the focused
-  window, so switching focus also switches the visible window and keyboard
-  focus.
-- **Fullscreen** removes the window from the normal layout while active, so it
-  does not get reset by scrolling or monocle relayouts.
-
-## Notes
-
-- Occupied workspaces get a small indicator at the top of their tag.
-- The mode badge background fills the bar vertically, matching the selected
-  workspace style.
-- The bar and its underline are override-redirect windows with compositor
-  bypass/dock properties.
-- After changing `slwm.hpp`, rebuild with `sudo make && sudo make clean install` and restart slwm.
-
-## Repository
-
-Also available at <https://codeberg.org/EliBytes/slwm>.
+Also mirrored at <https://codeberg.org/EliBytes/slwm>.
