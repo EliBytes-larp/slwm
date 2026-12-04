@@ -34,8 +34,8 @@ constexpr LayoutMode default_mode = LayoutMode::Tiling;
 constexpr const char* ws_names[WS_COUNT] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
 
 // Gaps and borders
-constexpr int gap_inner = 4;
-constexpr int gap_outer = 8;
+constexpr int gap_inner = 8;
+constexpr int gap_outer = 16;
 constexpr int border_width = 2;
 constexpr double split_ratio = 0.5;
 constexpr double split_step = 0.05;
@@ -72,8 +72,8 @@ constexpr const char* vol_mute = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
 
 // Bar
 constexpr bool bar_bottom = false;
-constexpr int bar_pad_h = 8;
-constexpr int bar_pad_v = 2;
+constexpr int bar_pad_h = 12;
+constexpr int bar_pad_v = 4;
 
 // Mode symbols
 constexpr const char* symbol_tiling = "[#]";
@@ -82,17 +82,17 @@ constexpr const char* symbol_scrolling = "[+]";
 constexpr const char* symbol_monocle = "[=]";
 
 // Colors ("#RRGGBB")
-constexpr const char* bar_bg = "#282828";
+constexpr const char* bar_bg = "#1d2021";
 constexpr const char* bar_fg = "#ebdbb2";
 constexpr const char* bar_tag_fg = "#928374";
-constexpr const char* bar_line = "#504945";
+constexpr const char* bar_line = "#3c3836";
 constexpr const char* bar_active_bg = "#fabd2f";
-constexpr const char* bar_active_fg = "#282828";
+constexpr const char* bar_active_fg = "#1d2021";
 constexpr const char* bar_mode_bg = "#83a598";
-constexpr const char* bar_mode_fg = "#282828";
-constexpr const char* bar_underline = "#fabd2f";
-constexpr const char* border_focused = "#fabd2f";
-constexpr const char* border_unfocused = "#504945";
+constexpr const char* bar_mode_fg = "#1d2021";
+constexpr const char* bar_underline = "#ebdbb2";
+constexpr const char* border_focused = "#ebdbb2";
+constexpr const char* border_unfocused = "#3c3836";
 
 // Keybinds
 constexpr KeyBind keybinds[] = {
