@@ -104,3 +104,7 @@ Some stuff you can change:
 - Occupied workspaces get a small indicator at the top of the tag; the selected workspace is fully filled.
 - The mode badge background is sized to the font, so it doesn’t look chunky.
 - If you change keybinds or config, don’t forget to `make` again. It won’t magically update itself.
+
+## CODEBERG REPO! 
+
+Also go check it out at "https://codeberg.org/EliBytes/slwm" 
