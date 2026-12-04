@@ -1035,6 +1035,9 @@ private:
             case slwm_cfg::Action::ResizeNarrower: resize_dir(-1, 0); break;
             case slwm_cfg::Action::ResizeTaller: resize_dir(0, 1); break;
             case slwm_cfg::Action::ResizeShorter: resize_dir(0, -1); break;
+            case slwm_cfg::Action::VolumeUp: run_cmd(slwm_cfg::vol_up); break;
+            case slwm_cfg::Action::VolumeDown: run_cmd(slwm_cfg::vol_down); break;
+            case slwm_cfg::Action::VolumeMute: run_cmd(slwm_cfg::vol_mute); break;
         }
     }
 
