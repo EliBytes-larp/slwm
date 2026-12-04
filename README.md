@@ -30,10 +30,9 @@ the window manager. No separate config parser and no runtime reload system.
 - `g++` or `clang++`
 - `make`
 - `pkg-config` (optional; the Makefile has a fallback)
-- X11, Xft, and fontconfig development headers/libraries:
-  - `libx11`
-  - `libxft`
-  - `fontconfig`
+- `libx11`
+- `libxft`
+- `fontconfig`
 
 ### Runtime commands
 
@@ -141,33 +140,6 @@ constexpr unsigned long bar_bg = 0x282828;
 constexpr unsigned long bar_active_bg = 0xfabd2f;
 ```
 
-The default theme is Gruvbox Dark. The palette used in the config comments is:
-
-| Name | Hex | Name | Hex |
-| --- | --- | --- | --- |
-| bg0 | `#282828` | fg0 | `#fbf1c7` |
-| bg1 | `#3c3836` | fg1 | `#ebdbb2` |
-| bg2 | `#504945` | fg2 | `#d5c4a1` |
-| bg3 | `#665c54` | fg3 | `#bdae93` |
-| bg4 | `#7c6f64` | fg4 | `#a89984` |
-| gray | `#928374` | red | `#fb4934` |
-| green | `#b8bb26` | yellow | `#fabd2f` |
-| blue | `#83a598` | purple | `#d3869b` |
-| aqua | `#8ec07c` | orange | `#fe8019` |
-
-The selected workspace and the mode badge both use full-height bar backgrounds.
-The selected workspace uses the yellow accent; the mode badge uses the blue
-accent. Both have separate `*_bg` and `*_fg` settings so they are easy to rice.
-
-### Layout and sizing
-
-- Tiling: `gap_inner`, `gap_outer`, `border_width`, `split_ratio`,
-  `split_step`, `min_pane_px`
-- Floating: `float_default_w`, `float_default_h`, `float_min_w`,
-  `float_min_h`, `move_step`, `resize_step`
-- Scrolling: `scroll_width`, `scroll_step`
-- Bar: `bar_bottom`, `bar_pad_h`, `bar_pad_v`
-
 ### Commands
 
 - `terminal`
@@ -183,9 +155,6 @@ size constant. Each entry is:
 ```cpp
 {MOD | SHIFT, XK_key, Action::Something, 0}
 ```
-
-Workspace actions use the final `arg`: `0` means workspace 1, `8` means
-workspace 9.
 
 ## Layout behavior
 
@@ -206,7 +175,7 @@ workspace 9.
   workspace style.
 - The bar and its underline are override-redirect windows with compositor
   bypass/dock properties.
-- After changing `slwm.hpp`, rebuild with `make` and restart slwm.
+- After changing `slwm.hpp`, rebuild with `sudo make && sudo make clean install` and restart slwm.
 
 ## Repository
 
