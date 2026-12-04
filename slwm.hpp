@@ -34,8 +34,8 @@ constexpr LayoutMode default_mode = LayoutMode::Tiling;
 constexpr const char* ws_names[WS_COUNT] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
 
 // Gaps and borders
-constexpr int gap_inner = 8;
-constexpr int gap_outer = 16;
+constexpr int gap_inner = 4;
+constexpr int gap_outer = 8;
 constexpr int border_width = 2;
 constexpr double split_ratio = 0.5;
 constexpr double split_step = 0.05;
@@ -72,8 +72,8 @@ constexpr const char* vol_mute = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
 
 // Bar
 constexpr bool bar_bottom = false;
-constexpr int bar_pad_h = 12;
-constexpr int bar_pad_v = 4;
+constexpr int bar_pad_h = 8;
+constexpr int bar_pad_v = 2;
 
 // Mode symbols
 constexpr const char* symbol_tiling = "[#]";
