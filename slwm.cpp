@@ -489,10 +489,32 @@ private:
         auto& cs = clients[ws];
         const int f = focus[ws];
         const bool valid = f >= 0 && f < static_cast<int>(cs.size());
-        for (size_t i = 0; i < cs.size(); ++i) {
-            if (cs[i].floating) XRaiseWindow(dpy, cs[i].win);
+
+        // Keep floating windows above tiled ones, but preserve their current
+        // relative stacking order. Re-raising them in client-list order (the
+        // old behaviour) made hovering a covered window flip the stack around.
+        std::vector<Window> floats;
+        Window rr = None, pr = None, *kids = nullptr;
+        unsigned int nk = 0;
+        if (XQueryTree(dpy, root, &rr, &pr, &kids, &nk)) {
+            for (unsigned int i = 0; i < nk; ++i) {
+                for (const auto& c : cs) {
+                    if (c.win == kids[i] && c.floating && !c.fullscreen) {
+                        floats.push_back(c.win);
+                        break;
+                    }
+                }
+            }
+            if (kids) XFree(kids);
+        } else {
+            for (const auto& c : cs) {
+                if (c.floating && !c.fullscreen) floats.push_back(c.win);
+            }
         }
-        if (valid && raise_focused) XRaiseWindow(dpy, cs[f].win);
+        for (Window w : floats) XRaiseWindow(dpy, w);
+
+        // A focused tiled window must never jump on top of floating windows.
+        if (valid && raise_focused && cs[f].floating) XRaiseWindow(dpy, cs[f].win);
         if (bar_visible && bar_line_win != None) XRaiseWindow(dpy, bar_line_win);
         if (bar_visible && bar_win != None) XRaiseWindow(dpy, bar_win);
         if (valid && cs[f].fullscreen) XRaiseWindow(dpy, cs[f].win);
@@ -599,11 +621,20 @@ private:
     void grab_btns(Window w) {
         XUngrabButton(dpy, AnyButton, AnyModifier, w);
         constexpr unsigned int locks[] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
+
+        // MOD + drag moves/resizes floating windows.
         for (unsigned int lk : locks) {
             XGrabButton(dpy, Button1, slwm_cfg::MOD | lk, w, False,
                         ButtonPressMask | ButtonReleaseMask | PointerMotionMask, GrabModeAsync, GrabModeAsync, None, None);
             XGrabButton(dpy, Button3, slwm_cfg::MOD | lk, w, False,
                         ButtonPressMask | ButtonReleaseMask | PointerMotionMask, GrabModeAsync, GrabModeAsync, None, None);
+        }
+
+        // Plain clicks are caught so we can focus the window, then replayed to
+        // the client so the click still reaches the application.
+        for (int b = Button1; b <= Button3; ++b) {
+            XGrabButton(dpy, static_cast<unsigned int>(b), AnyModifier, w, False,
+                        ButtonPressMask, GrabModeSync, GrabModeAsync, None, None);
         }
     }
 
@@ -646,7 +677,7 @@ private:
     }
 
     void attach_client(Window w) {
-        XSelectInput(dpy, w, EnterWindowMask | PropertyChangeMask);
+        XSelectInput(dpy, w, PropertyChangeMask);
         grab_btns(w);
         Client c{};
         c.win = w;
@@ -1090,13 +1121,21 @@ private:
         }
         const Window w = (b.subwindow != None && b.window == root) ? b.subwindow : b.window;
         const Loc loc = locate_inside(w);
-        if (!loc || loc.ws != ws) return;
+        if (!loc || loc.ws != ws) {
+            XAllowEvents(dpy, ReplayPointer, CurrentTime);
+            return;
+        }
         const int ci = loc.idx;
+        set_focus(ci, true);
+
         const unsigned int m = clean_mods(b.state);
         const bool move_b = (b.button == Button1 && m == slwm_cfg::MOD);
         const bool size_b = (b.button == Button3 && m == slwm_cfg::MOD);
-        if (!move_b && !size_b) return;
-        set_focus(ci, true);
+        if (!move_b && !size_b) {
+            // Focus is done; give the original click back to the client.
+            XAllowEvents(dpy, ReplayPointer, CurrentTime);
+            return;
+        }
         if (!clients[ws][ci].floating) {
             clients[ws][ci].floating = true;
             rearrange(true);
@@ -1207,12 +1246,6 @@ private:
         }
     }
 
-    void on_enter(const XCrossingEvent& e) {
-        if (e.mode != NotifyNormal || e.detail == NotifyInferior) return;
-        const Loc loc = locate(e.window);
-        if (loc && loc.ws == ws && loc.idx != focus[ws]) set_focus(loc.idx, false);
-    }
-
     void on_expose(const XExposeEvent& e) {
         if (e.window == bar_win && e.count == 0) {
             draw_bar();
@@ -1250,9 +1283,6 @@ private:
                 break;
             case PropertyNotify:
                 on_prop(e.xproperty);
-                break;
-            case EnterNotify:
-                on_enter(e.xcrossing);
                 break;
             case Expose:
                 on_expose(e.xexpose);
