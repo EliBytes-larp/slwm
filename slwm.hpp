@@ -83,7 +83,7 @@ constexpr unsigned int CTRL = ControlMask;
 constexpr unsigned int ALT = Mod1Mask;
 
 constexpr const char* terminal = "xterm";
-constexpr const char* launcher = "dmenu_run -i";
+constexpr const char* launcher = "dmenu_run -i -fn 'Liberation Mono:style=Bold:size=13' -p 'Search: ' -nb '#161c24' -nf '#f2e9d8' -sb '#f5b82e' -sf '#161c24'";
 constexpr const char* vol_up = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+";
 constexpr const char* vol_down = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-";
 constexpr const char* vol_mute = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
@@ -111,7 +111,7 @@ constexpr unsigned long border_unfocused = 0x3b4d63;
 
 // Workspace names
 constexpr std::array<const char*, WS_COUNT> ws_names{
-    "1", "2", "3", "4", "5", "6", "7", "8", "9"
+    "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"
 };
 
 // Keybinds
