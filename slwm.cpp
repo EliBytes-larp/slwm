@@ -866,6 +866,8 @@ private:
     }
 
     const char* layout_label() const {
+        if (focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size()) && clients[ws][focus[ws]].floating)
+            return slwm_cfg::symbol_floating;
         switch (ws_mode[ws]) {
             case slwm_cfg::LayoutMode::Floating: return slwm_cfg::symbol_floating;
             case slwm_cfg::LayoutMode::Scrolling: return slwm_cfg::symbol_scrolling;
