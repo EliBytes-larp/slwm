@@ -8,7 +8,7 @@ A small X11 window manager written in C++ with Xlib + Xft. Configured entirely t
 git clone https://github.com/EliBytes-larp/slwm.git
 cd slwm
 make
-sudo make install
+sudo make clean install
 ```
 
 Dependencies: `g++`, `make`, and the X11, Xft, and fontconfig development headers.
