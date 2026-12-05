@@ -1,3 +1,4 @@
+// slwm - a small X11 window manager. All configuration lives in slwm.hpp.
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xft/Xft.h>
@@ -37,10 +38,12 @@ struct Loc {
     explicit operator bool() const { return ws >= 0 && idx >= 0; }
 };
 
+// ignore lock/numlock-style modifiers in key/button state, so binds always match
 unsigned int clean_mods(unsigned int s) {
     return s & ~(LockMask | Mod2Mask | Mod3Mask | Mod5Mask);
 }
 
+// parse "#RRGGBB" into 0xRRGGBB
 constexpr unsigned long hex_rgb(const char* s) {
     unsigned long v = 0;
     for (int i = 1; i < 7; ++i) {
@@ -53,6 +56,7 @@ constexpr unsigned long hex_rgb(const char* s) {
 
 constexpr unsigned int lock_masks[] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
 
+// run a shell command in its own session (the WM itself ignores SIGCHLD)
 void run_cmd(const char* cmd) {
     if (!cmd || !*cmd) return;
     if (fork() == 0) {
@@ -84,6 +88,7 @@ public:
         if (bar_line_win != None) XDestroyWindow(dpy, bar_line_win);
         if (bar_win != None) XDestroyWindow(dpy, bar_win);
         if (cursor != None) XFreeCursor(dpy, cursor);
+        if (wm_check != None) XDestroyWindow(dpy, wm_check);
     }
 
     WM(const WM&) = delete;
@@ -97,6 +102,7 @@ public:
         wm_state = XInternAtom(dpy, "WM_STATE", False);
         net_name = XInternAtom(dpy, "_NET_WM_NAME", False);
 
+        // becoming the WM: selecting SubstructureRedirect fails (BadAccess) if one is already running
         XSetErrorHandler(&WM::xerr);
         XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask | PropertyChangeMask);
         XSync(dpy, False);
@@ -105,6 +111,7 @@ public:
         cursor = XCreateFontCursor(dpy, XC_left_ptr);
         if (cursor == None) cursor = XCreateFontCursor(dpy, XC_arrow);
         if (cursor != None) XDefineCursor(dpy, root, cursor);
+        setup_ewmh();
         init_bar();
         grab_keys();
         scan_existing();
@@ -123,6 +130,7 @@ public:
             }
             XFlush(dpy);
         }
+        teardown_ewmh();
     }
 
 private:
@@ -140,7 +148,9 @@ private:
     int scr, sw, sh;
     Cursor cursor = None;
     Atom wm_del = None, wm_protos = None, wm_take_focus = None, wm_state = None, net_name = None;
+    Atom net_check = None;
 
+    Window wm_check = None;
     Window bar_win = None;
     Window bar_line_win = None;
     Pixmap bar_pm = None;
@@ -182,16 +192,9 @@ private:
 
     void free_bar_colors() {
         if (!xft_font) return;
-        Visual* vis = DefaultVisual(dpy, scr);
-        Colormap cmap = DefaultColormap(dpy, scr);
-        XftColorFree(dpy, vis, cmap, &col_bg);
-        XftColorFree(dpy, vis, cmap, &col_act_bg);
-        XftColorFree(dpy, vis, cmap, &col_act_fg);
-        XftColorFree(dpy, vis, cmap, &col_fg);
-        XftColorFree(dpy, vis, cmap, &col_tag);
-        XftColorFree(dpy, vis, cmap, &col_line);
-        XftColorFree(dpy, vis, cmap, &col_mode_bg);
-        XftColorFree(dpy, vis, cmap, &col_mode_fg);
+        XftColor* cols[] = {&col_bg, &col_act_bg, &col_act_fg, &col_fg,
+                            &col_tag, &col_line, &col_mode_bg, &col_mode_fg};
+        for (XftColor* c : cols) XftColorFree(dpy, DefaultVisual(dpy, scr), DefaultColormap(dpy, scr), c);
     }
 
     int tw(const std::string& s) const {
@@ -223,6 +226,7 @@ private:
     int top_off() const { return (bar_visible && !slwm_cfg::bar_bottom) ? bar_h + 1 : 0; }
     int bot_off() const { return (bar_visible && slwm_cfg::bar_bottom) ? bar_h + 1 : 0; }
 
+    // font fallback chain: config font -> Xft.font resource -> fontconfig sans-serif -> fixed
     XftFont* open_system_font() {
         if (slwm_cfg::font && *slwm_cfg::font) {
             if (XftFont* f = XftFontOpenName(dpy, scr, slwm_cfg::font)) return f;
@@ -264,13 +268,14 @@ private:
             }
         }
 
-        const char* names[] = { "sans-serif:size=10", "monospace:size=10", "fixed" };
+        const char* names[] = {"sans-serif:size=10", "monospace:size=10", "fixed"};
         for (const char* name : names) {
             if (XftFont* f = XftFontOpenName(dpy, scr, name)) return f;
         }
         return nullptr;
     }
 
+    // reserve the bar's space via EWMH struts, so other tools keep clear of it
     void update_bar_struts() {
         if (bar_win == None) return;
         const int reserve = bar_visible ? bar_h + 1 : 0;
@@ -293,6 +298,47 @@ private:
         }
         XChangeProperty(dpy, bar_win, strut, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char*>(s), 4);
         XChangeProperty(dpy, bar_win, strut_partial, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char*>(sp), 12);
+    }
+
+    // Advertise this WM via EWMH (_NET_SUPPORTING_WM_CHECK -> a window named
+    // "slwm") so tools like fastfetch/neofetch can report "slwm (X11)".
+    void setup_ewmh() {
+        wm_check = XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0);
+        if (wm_check == None) return;
+        net_check = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
+        if (net_check == None) return;
+        static constexpr char wm_name[] = "slwm";
+        constexpr int wm_name_len = static_cast<int>(sizeof(wm_name) - 1);
+        const auto* bytes = reinterpret_cast<const unsigned char*>(wm_name);
+        XChangeProperty(dpy, wm_check, XA_WM_NAME, XA_STRING, 8, PropModeReplace, bytes, wm_name_len);
+        if (net_name != None) {
+            const Atom utf8 = XInternAtom(dpy, "UTF8_STRING", False);
+            if (utf8 != None)
+                XChangeProperty(dpy, wm_check, net_name, utf8, 8, PropModeReplace, bytes, wm_name_len);
+        }
+        const Atom pid_atom = XInternAtom(dpy, "_NET_WM_PID", False);
+        if (pid_atom != None) {
+            const long pid = static_cast<long>(getpid());
+            XChangeProperty(dpy, wm_check, pid_atom, XA_CARDINAL, 32, PropModeReplace,
+                            reinterpret_cast<const unsigned char*>(&pid), 1);
+        }
+        XChangeProperty(dpy, root, net_check, XA_WINDOW, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char*>(&wm_check), 1);
+        const Atom supported = XInternAtom(dpy, "_NET_SUPPORTED", False);
+        if (supported != None) {
+            Atom sup[] = {supported, net_check, net_name, pid_atom};
+            int n = 0;
+            for (Atom a : sup) if (a != None) sup[n++] = a;
+            XChangeProperty(dpy, root, supported, XA_ATOM, 32, PropModeReplace,
+                            reinterpret_cast<const unsigned char*>(sup), n);
+        }
+    }
+
+    void teardown_ewmh() {
+        if (wm_check == None) return;
+        if (net_check != None) XDeleteProperty(dpy, root, net_check);
+        XDestroyWindow(dpy, wm_check);
+        wm_check = None;
     }
 
     void apply_window_properties(Window w) {
@@ -402,8 +448,11 @@ private:
         while (!status_text.empty() && (status_text.back() == '\n' || status_text.back() == '\r' || status_text.back() == '\0')) {
             status_text.pop_back();
         }
+        const char* fb = slwm_cfg::bar_status_fallback;
+        if (status_text.find_first_not_of(" \t\r\n") == std::string::npos && fb && *fb) status_text = fb;
     }
 
+    // work area: screen minus the bar and the outer gaps; layouts tile inside this
     Rect usable() const {
         const int top = top_off(), bot = bot_off();
         const int ah = std::max(2, sh - top - bot);
@@ -412,6 +461,7 @@ private:
         return {go, top + gy, std::max(2, sw - 2 * go), std::max(2, ah - 2 * gy)};
     }
 
+    // keep a floating window on screen, at least the minimum size
     Rect clamp_float(Rect r) const {
         const Rect a{0, top_off(), sw, std::max(2, sh - top_off() - bot_off())};
         const int mw = std::min(std::max(1, slwm_cfg::float_min_w), a.w);
@@ -421,6 +471,16 @@ private:
         r.x = std::clamp(r.x, a.x, std::max(a.x, a.x + a.w - r.w));
         r.y = std::clamp(r.y, a.y, std::max(a.y, a.y + a.h - r.h));
         return r;
+    }
+
+    // where a newly floated window goes: top-left corner at the default size
+    Rect default_float_rect() const {
+        const Rect a = usable();
+        const int minw = std::min(std::max(1, slwm_cfg::float_min_w), a.w);
+        const int minh = std::min(std::max(1, slwm_cfg::float_min_h), a.h);
+        const int w = std::clamp(slwm_cfg::float_default_w, minw, a.w);
+        const int h = std::clamp(slwm_cfg::float_default_h, minh, a.h);
+        return clamp_float({a.x, a.y, w, h});
     }
 
     void send_notify(Window w, int x, int y, int cw, int ch, int bw) {
@@ -443,6 +503,7 @@ private:
         return {};
     }
 
+    // a click may land on a child window; walk up the tree to the managed client
     Loc locate_inside(Window w) const {
         Window cur = w;
         for (int g = 0; cur != None && cur != root && g < 32; ++g) {
@@ -467,6 +528,7 @@ private:
         send_notify(c.win, r.x, r.y, cw, ch, bw);
     }
 
+    // indices (in order) of windows taking part in tiling: not floating, not fullscreen
     std::vector<int> tiled_ids(bool include_fullscreen = false) const {
         std::vector<int> ids;
         ids.reserve(clients[ws].size());
@@ -488,6 +550,7 @@ private:
     bool scrolling() const { return ws_mode[ws] == slwm_cfg::LayoutMode::Scrolling; }
     bool monocle() const { return ws_mode[ws] == slwm_cfg::LayoutMode::Monocle; }
 
+    // tiling: recursively split the area in half, along the longer axis first
     void tile_bsp(const std::vector<int>& ids, int lo, int hi, Rect area) {
         if (hi <= lo) return;
         if (hi - lo == 1) { set_geom({ws, ids[lo]}, area); return; }
@@ -510,6 +573,7 @@ private:
         }
     }
 
+    // scrolling: fixed-width columns in a row; scroll just enough to keep the focused one visible
     void layout_scroll(const std::vector<int>& ids, const Rect& area) {
         if (ids.empty()) {
             scroll_x[ws] = 0;
@@ -549,34 +613,19 @@ private:
         for (int id : ids) set_geom({ws, id}, area);
     }
 
+    // stacking order: tiled < floating < bar < fullscreen (focused monocle window above the tiled stack)
     void restack(bool raise_focused) {
         auto& cs = clients[ws];
         const int f = focus[ws];
         const bool valid = f >= 0 && f < static_cast<int>(cs.size());
 
-        std::vector<Window> floats;
-        Window rr = None, pr = None, *kids = nullptr;
-        unsigned int nk = 0;
-        if (XQueryTree(dpy, root, &rr, &pr, &kids, &nk)) {
-            for (unsigned int i = 0; i < nk; ++i) {
-                for (const auto& c : cs) {
-                    if (c.win == kids[i] && c.floating && !c.fullscreen) {
-                        floats.push_back(c.win);
-                        break;
-                    }
-                }
-            }
-            if (kids) XFree(kids);
-        } else {
-            for (const auto& c : cs) {
-                if (c.floating && !c.fullscreen) floats.push_back(c.win);
-            }
-        }
         if (valid && monocle() && !cs[f].floating && !cs[f].fullscreen) {
             XRaiseWindow(dpy, cs[f].win);
         }
 
-        for (Window w : floats) XRaiseWindow(dpy, w);
+        for (const auto& c : cs) {
+            if (c.floating && !c.fullscreen) XRaiseWindow(dpy, c.win);
+        }
 
         if (valid && raise_focused && cs[f].floating) XRaiseWindow(dpy, cs[f].win);
         if (bar_visible && bar_line_win != None) XRaiseWindow(dpy, bar_line_win);
@@ -595,6 +644,7 @@ private:
 
     void set_focus(int ci, bool raise) {
         auto& cs = clients[ws];
+        // focusing another window first drops fullscreen on the previously focused one
         bool cleared_fullscreen = false;
         for (size_t i = 0; i < cs.size(); ++i) {
             if (static_cast<int>(i) != ci && cs[i].fullscreen) {
@@ -639,6 +689,7 @@ private:
         draw_bar();
     }
 
+    // lay out the current workspace: tiled area, floats, fullscreen, then borders/focus/bar
     void rearrange(bool raise) {
         const unsigned int bw = static_cast<unsigned int>(std::max(0, slwm_cfg::border_width));
         for (auto& list : clients)
@@ -652,16 +703,12 @@ private:
             layout_scroll(ids, area);
         } else if (monocle()) {
             layout_monocle(ids, area);
-        } else {
+        } else if (ws_mode[ws] != slwm_cfg::LayoutMode::Floating) {
             tile_bsp(ids, 0, static_cast<int>(ids.size()), area);
         }
         for (size_t i = 0; i < cs.size(); ++i) {
             if (cs[i].floating) {
-                if (cs[i].r.w <= 0 || cs[i].r.h <= 0) {
-                    cs[i].r = {area.x + area.w / 6, area.y + area.h / 6,
-                               std::max(slwm_cfg::float_min_w, slwm_cfg::float_default_w),
-                               std::max(slwm_cfg::float_min_h, slwm_cfg::float_default_h)};
-                }
+                if (cs[i].r.w <= 0 || cs[i].r.h <= 0) cs[i].r = default_float_rect();
                 cs[i].r = clamp_float(cs[i].r);
                 set_geom({ws, static_cast<int>(i)}, cs[i].r);
             }
@@ -737,6 +784,7 @@ private:
         return t;
     }
 
+    // register a new window; it starts floating only if the workspace is in Floating mode
     void attach_client(Window w) {
         XSelectInput(dpy, w, PropertyChangeMask);
         grab_btns(w);
@@ -761,7 +809,7 @@ private:
         unsigned int nk = 0;
         if (!XQueryTree(dpy, root, &rr, &pr, &kids, &nk)) return;
         for (unsigned int i = 0; i < nk; ++i) {
-            if (kids[i] == bar_win) continue;
+            if (kids[i] == bar_win || kids[i] == wm_check) continue;
             XWindowAttributes wa{};
             if (!XGetWindowAttributes(dpy, kids[i], &wa)) continue;
             if (wa.override_redirect || wa.map_state != IsViewable) continue;
@@ -801,6 +849,8 @@ private:
         if (ci < 0) return;
         Client c = std::move(clients[ws][ci]);
         clients[ws].erase(clients[ws].begin() + ci);
+        if (ws_mode[n] == slwm_cfg::LayoutMode::Floating) c.floating = true;
+        else if (ws_mode[ws] == slwm_cfg::LayoutMode::Floating) c.floating = false;
         c.unmap_skip = 1;
         set_wm_state(c.win, IconicState);
         XUnmapWindow(dpy, c.win);
@@ -839,13 +889,12 @@ private:
     }
 
     const char* layout_label() const {
-        if (focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size())) {
-            if (clients[ws][focus[ws]].floating) return slwm_cfg::symbol_floating;
+        switch (ws_mode[ws]) {
+            case slwm_cfg::LayoutMode::Floating: return slwm_cfg::symbol_floating;
+            case slwm_cfg::LayoutMode::Scrolling: return slwm_cfg::symbol_scrolling;
+            case slwm_cfg::LayoutMode::Monocle: return slwm_cfg::symbol_monocle;
+            default: return slwm_cfg::symbol_tiling;
         }
-        if (ws_mode[ws] == slwm_cfg::LayoutMode::Scrolling) return slwm_cfg::symbol_scrolling;
-        if (ws_mode[ws] == slwm_cfg::LayoutMode::Monocle) return slwm_cfg::symbol_monocle;
-        if (ws_mode[ws] == slwm_cfg::LayoutMode::Floating) return slwm_cfg::symbol_floating;
-        return slwm_cfg::symbol_tiling;
     }
 
     static void utf8_pop_back(std::string& s) {
@@ -865,6 +914,7 @@ private:
         }
     }
 
+    // bar, left to right: workspace tags | separator | layout label | focused title ... status text
     void draw_bar() {
         if (bar_win == None || bar_pm == None) return;
         const unsigned int bw = static_cast<unsigned int>(sw);
@@ -922,6 +972,7 @@ private:
         XCopyArea(dpy, bar_pm, bar_win, bar_gc, 0, 0, bw, bh, 0, 0);
     }
 
+    // nearest window centre in the given direction (-1, 0, 1 per axis)
     int directional(int dx, int dy) const {
         const int n = static_cast<int>(clients[ws].size());
         const int cur = focus[ws];
@@ -949,12 +1000,10 @@ private:
     void focus_dir(int dx, int dy) {
         const int cur = focus[ws];
         if (cur < 0) return;
+        // scrolling/monocle have no spatial neighbours: just step through the tiled order
         if ((scrolling() || monocle()) && !clients[ws][cur].floating) {
             const int next = nav_target(cur, (dx > 0 || dy > 0) ? 1 : -1);
-            if (next >= 0) {
-                set_focus(next, true);
-                rearrange(true);
-            }
+            if (next >= 0) set_focus(next, true);
             return;
         }
         const int tgt = directional(dx, dy);
@@ -1007,60 +1056,40 @@ private:
         if (scrolling()) {
             const double delta = (dx != 0 ? dx : dy) * slwm_cfg::scroll_step;
             ws_scroll_ratio[ws] = std::clamp(ws_scroll_ratio[ws] + delta, 0.1, 1.0);
-            rearrange(true);
-            set_focus(ci, true);
-            return;
+        } else {
+            const double delta = (dx != 0 ? dx : dy) * slwm_cfg::split_step;
+            ws_ratio[ws] = std::clamp(ws_ratio[ws] + delta, 0.15, 0.85);
         }
-        const double delta = (dx != 0 ? dx : dy) * slwm_cfg::split_step;
-        ws_ratio[ws] = std::clamp(ws_ratio[ws] + delta, 0.15, 0.85);
         rearrange(true);
-        set_focus(ci, true);
-    }
-
-    void center_float(int idx) {
-        auto& cs = clients[ws];
-        if (idx < 0 || idx >= static_cast<int>(cs.size())) return;
-        Client& c = cs[idx];
-        const Rect a = usable();
-        const int w = std::clamp(c.r.w > 0 ? c.r.w : slwm_cfg::float_default_w,
-                                std::min(slwm_cfg::float_min_w, a.w), a.w);
-        const int h = std::clamp(c.r.h > 0 ? c.r.h : slwm_cfg::float_default_h,
-                                std::min(slwm_cfg::float_min_h, a.h), a.h);
-        const int x = a.x + (a.w - w) / 2;
-        const int y = a.y + (a.h - h) / 2;
-        c.r = clamp_float({x, y, w, h});
-        set_geom({ws, idx}, c.r);
     }
 
     void set_mode(slwm_cfg::LayoutMode m) {
         ws_mode[ws] = m;
-        const bool fl = (ws_mode[ws] == slwm_cfg::LayoutMode::Floating);
+        const bool fl = (m == slwm_cfg::LayoutMode::Floating);
         for (auto& c : clients[ws]) c.floating = fl;
-        rearrange(true);
-        if (fl && focus[ws] >= 0 && focus[ws] < static_cast<int>(clients[ws].size())) {
-            center_float(focus[ws]);
-            set_focus(focus[ws], true);
+        const int ci = focus[ws];
+        if (fl && ci >= 0 && ci < static_cast<int>(clients[ws].size())) {
+            clients[ws][ci].r = default_float_rect();
         }
+        rearrange(true);
     }
 
+    // MOD+Space: in Floating mode, leave Floating for Tiling; otherwise float/unfloat just the focused window
     void toggle_float() {
         auto& cs = clients[ws];
         const int ci = focus[ws];
-        if (ci >= 0 && ci < static_cast<int>(cs.size())) {
-            if (cs[ci].floating) {
-                cs[ci].floating = false;
-                if (ws_mode[ws] == slwm_cfg::LayoutMode::Floating) ws_mode[ws] = slwm_cfg::LayoutMode::Tiling;
-                rearrange(true);
-                set_focus(ci, true);
-            } else {
-                cs[ci].floating = true;
-                rearrange(true);
-                center_float(ci);
-                set_focus(ci, true);
-            }
+        if (ci < 0 || ci >= static_cast<int>(cs.size())) {
+            set_mode(ws_mode[ws] == slwm_cfg::LayoutMode::Floating ? slwm_cfg::LayoutMode::Tiling : slwm_cfg::LayoutMode::Floating);
             return;
         }
-        set_mode(ws_mode[ws] == slwm_cfg::LayoutMode::Floating ? slwm_cfg::LayoutMode::Tiling : slwm_cfg::LayoutMode::Floating);
+        if (cs[ci].fullscreen) return;
+        if (ws_mode[ws] == slwm_cfg::LayoutMode::Floating) {
+            set_mode(slwm_cfg::LayoutMode::Tiling);
+            return;
+        }
+        cs[ci].floating = !cs[ci].floating;
+        if (cs[ci].floating) cs[ci].r = default_float_rect();
+        rearrange(true);
     }
 
     void toggle_fullscreen() {
@@ -1076,31 +1105,26 @@ private:
         rearrange(true);
     }
 
+    // next entry in slwm_cfg::mode_cycle (wraps around; a mode not in the list goes to the first entry)
     void toggle_mode() {
-        if (ws_mode[ws] == slwm_cfg::LayoutMode::Tiling) set_mode(slwm_cfg::LayoutMode::Floating);
-        else if (ws_mode[ws] == slwm_cfg::LayoutMode::Floating) set_mode(slwm_cfg::LayoutMode::Scrolling);
-        else if (ws_mode[ws] == slwm_cfg::LayoutMode::Scrolling) set_mode(slwm_cfg::LayoutMode::Monocle);
-        else set_mode(slwm_cfg::LayoutMode::Tiling);
+        int next = 0;
+        for (int i = 0; i < slwm_cfg::mode_cycle_count; ++i) {
+            if (slwm_cfg::mode_cycle[i] == ws_mode[ws]) {
+                next = (i + 1) % slwm_cfg::mode_cycle_count;
+                break;
+            }
+        }
+        set_mode(slwm_cfg::mode_cycle[next]);
     }
 
     void toggle_monocle() {
         set_mode(monocle() ? slwm_cfg::LayoutMode::Tiling : slwm_cfg::LayoutMode::Monocle);
     }
 
-    void spawn_launcher() const {
-        std::string cmd = slwm_cfg::launcher;
-        if (slwm_cfg::font && *slwm_cfg::font) {
-            cmd += " -fn '";
-            cmd += slwm_cfg::font;
-            cmd += "'";
-        }
-        run_cmd(cmd.c_str());
-    }
-
     void exec_action(const slwm_cfg::KeyBind& kb) {
         switch (kb.action) {
             case slwm_cfg::Action::SpawnTerminal: run_cmd(slwm_cfg::terminal); break;
-            case slwm_cfg::Action::SpawnLauncher: spawn_launcher(); break;
+            case slwm_cfg::Action::SpawnLauncher: run_cmd(slwm_cfg::launcher); break;
             case slwm_cfg::Action::SpawnFileManager: run_cmd(slwm_cfg::file_manager); break;
             case slwm_cfg::Action::CloseWindow: kill_client(); break;
             case slwm_cfg::Action::QuitWM: alive = false; break;
@@ -1178,6 +1202,7 @@ private:
 
     void on_btn(const XButtonEvent& b) {
         if (b.window == bar_win) {
+            if (b.button != Button1) return;
             int x = 0;
             for (int i = 0; i < slwm_cfg::WS_COUNT; ++i) {
                 const int wtag = tag_width(i);
@@ -1203,10 +1228,14 @@ private:
             XAllowEvents(dpy, ReplayPointer, CurrentTime);
             return;
         }
+        if (clients[ws][ci].fullscreen) {
+            XAllowEvents(dpy, ReplayPointer, CurrentTime);
+            return;
+        }
+        // MOD+dragging a tiled window floats it first, so it can be moved/resized freely
         if (!clients[ws][ci].floating) {
             clients[ws][ci].floating = true;
             rearrange(true);
-            set_focus(ci, true);
         }
         drag_mouse(loc, b.x_root, b.y_root, size_b);
         set_focus(ci, true);
@@ -1252,12 +1281,14 @@ private:
         if (e.send_event) return;
         const Loc loc = locate(e.window);
         if (!loc) return;
+        // unmap_skip: ignore unmaps we caused ourselves (workspace switch / move to another workspace)
         Client& c = clients[loc.ws][loc.idx];
         if (c.unmap_skip > 0) { --c.unmap_skip; return; }
         detach(loc);
         if (loc.ws == ws) rearrange(false); else draw_bar();
     }
 
+    // clients may only move/resize themselves when floating (or fullscreen, which stays put)
     void on_cfg_request(const XConfigureRequestEvent& e) {
         const Loc loc = locate(e.window);
         const int bw = std::max(0, slwm_cfg::border_width);
@@ -1294,6 +1325,7 @@ private:
         XFlush(dpy);
     }
 
+    // root window resized (e.g. screen resolution change): rebuild the bar and re-layout
     void on_configure_notify(const XConfigureEvent& e) {
         if (e.window != root) return;
         const int ns = e.width;
@@ -1342,38 +1374,17 @@ private:
 
     void dispatch(const XEvent& e) {
         switch (e.type) {
-            case KeyPress:
-                on_key(e.xkey);
-                break;
-            case ButtonPress:
-                on_btn(e.xbutton);
-                break;
-            case MapRequest:
-                on_map(e.xmaprequest);
-                break;
-            case DestroyNotify:
-                on_destroy(e.xdestroywindow);
-                break;
-            case UnmapNotify:
-                on_unmap(e.xunmap);
-                break;
-            case ConfigureRequest:
-                on_cfg_request(e.xconfigurerequest);
-                break;
-            case ConfigureNotify:
-                on_configure_notify(e.xconfigure);
-                break;
-            case PropertyNotify:
-                on_prop(e.xproperty);
-                break;
-            case Expose:
-                on_expose(e.xexpose);
-                break;
-            case MappingNotify:
-                on_mapping(e.xmapping);
-                break;
-            default:
-                break;
+            case KeyPress: on_key(e.xkey); break;
+            case ButtonPress: on_btn(e.xbutton); break;
+            case MapRequest: on_map(e.xmaprequest); break;
+            case DestroyNotify: on_destroy(e.xdestroywindow); break;
+            case UnmapNotify: on_unmap(e.xunmap); break;
+            case ConfigureRequest: on_cfg_request(e.xconfigurerequest); break;
+            case ConfigureNotify: on_configure_notify(e.xconfigure); break;
+            case PropertyNotify: on_prop(e.xproperty); break;
+            case Expose: on_expose(e.xexpose); break;
+            case MappingNotify: on_mapping(e.xmapping); break;
+            default: break;
         }
     }
 };

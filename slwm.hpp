@@ -1,15 +1,14 @@
 #pragma once
-
 #include <X11/Xlib.h>
 #include <X11/XF86keysym.h>
 #include <X11/keysym.h>
 
 namespace slwm_cfg {
 
-// Layouts
+// layouts
 enum class LayoutMode { Tiling, Floating, Scrolling, Monocle };
 
-// Actions
+// actions (referenced by the keybinds at the bottom)
 enum class Action {
     SpawnTerminal, SpawnLauncher, SpawnFileManager, CloseWindow, QuitWM,
     WorkspaceSwitch, WorkspaceMove, ToggleBar, ToggleFloat, ToggleFullscreen,
@@ -20,7 +19,7 @@ enum class Action {
     VolumeUp, VolumeDown, VolumeMute
 };
 
-// Keybind
+// a keybind entry: modifiers + keysym -> action (+ arg, e.g. workspace number)
 struct KeyBind {
     unsigned int mods;
     KeySym sym;
@@ -28,12 +27,26 @@ struct KeyBind {
     int arg = 0;
 };
 
-// Workspaces
+// workspaces
 constexpr int WS_COUNT = 9;
 constexpr LayoutMode default_mode = LayoutMode::Tiling;
+
+// layout cycle order (MOD + Shift + Space, or clicking the mode label)
+// reorder these entries to change how cycling goes
+// (a layout missing here is simply not cycled to)
+constexpr LayoutMode mode_cycle[] = {
+    LayoutMode::Monocle,
+    LayoutMode::Floating,
+    LayoutMode::Scrolling,
+    LayoutMode::Tiling,
+};
+constexpr int mode_cycle_count = static_cast<int>(sizeof(mode_cycle) / sizeof(mode_cycle[0]));
+static_assert(mode_cycle_count > 0, "mode_cycle must contain at least one layout");
+
+//Workspace names (for Aesthetics)
 constexpr const char* ws_names[WS_COUNT] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
 
-// Gaps and borders
+// gaps and tiling
 constexpr int gap_inner = 4;
 constexpr int gap_outer = 8;
 constexpr int border_width = 2;
@@ -41,67 +54,68 @@ constexpr double split_ratio = 0.5;
 constexpr double split_step = 0.05;
 constexpr int min_pane_px = 64;
 
-// Floating
+// floating (size for new floats, minimums, keyboard move/resize steps)
 constexpr int float_default_w = 720;
 constexpr int float_default_h = 460;
 constexpr int float_min_w = 120;
 constexpr int float_min_h = 80;
-constexpr int move_step = 24;
-constexpr int resize_step = 28;
+constexpr int move_step = 25;
+constexpr int resize_step = 15;
 
-// Scrolling
+// scrolling (column width as a fraction of the screen, resize step)
 constexpr double scroll_width = 0.5;
-constexpr double scroll_step = 0.15;
+constexpr double scroll_step = 0.05;
 
-// Modifiers
+// modifiers
 constexpr unsigned int MOD = Mod4Mask;
 constexpr unsigned int SHIFT = ShiftMask;
 constexpr unsigned int CTRL = ControlMask;
 constexpr unsigned int ALT = Mod1Mask;
 
-// Global font ("" = inherits the system font)
-constexpr const char* font = "";
+// font ("" = system font)
+constexpr const char* font = "JetBrainsMono Nerd Font:style=Bold:size=10";
 
-// Commands
+// commands
 constexpr const char* terminal = "xterm";
-constexpr const char* launcher = "dmenu_run";
+constexpr const char* launcher = "dmenu_run -i";
 constexpr const char* file_manager = "pcmanfm";
 constexpr const char* vol_up = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+";
 constexpr const char* vol_down = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-";
 constexpr const char* vol_mute = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
 
-// Bar
+// bar
 constexpr bool bar_bottom = false;
-constexpr int bar_pad_h = 8;
+constexpr int bar_pad_h = 6;
 constexpr int bar_pad_v = 2;
+constexpr const char* bar_status_fallback = "slwm";
 
-// Mode symbols
-constexpr const char* symbol_tiling = "[#]";
-constexpr const char* symbol_floating = "[~]";
-constexpr const char* symbol_scrolling = "[+]";
-constexpr const char* symbol_monocle = "[=]";
+// layout symbols shown in the bar
+constexpr const char* symbol_tiling = "(#)";
+constexpr const char* symbol_floating = "(~)";
+constexpr const char* symbol_scrolling = "(+)";
+constexpr const char* symbol_monocle = "(=)";
 
-// Colors ("#RRGGBB")
-constexpr const char* bar_bg = "#1d2021";
-constexpr const char* bar_fg = "#ebdbb2";
-constexpr const char* bar_tag_fg = "#928374";
-constexpr const char* bar_line = "#3c3836";
-constexpr const char* bar_active_bg = "#fabd2f";
-constexpr const char* bar_active_fg = "#1d2021";
-constexpr const char* bar_mode_bg = "#83a598";
-constexpr const char* bar_mode_fg = "#1d2021";
-constexpr const char* bar_underline = "#ebdbb2";
-constexpr const char* border_focused = "#ebdbb2";
-constexpr const char* border_unfocused = "#3c3836";
+// colors ("#RRGGBB")
+constexpr const char* bar_bg = "#06283d";            // bar background
+constexpr const char* bar_fg = "#e0f7fa";            // occupied tag text, focused title, status text (right)
+constexpr const char* bar_tag_fg = "#67e8f9";        // empty workspace tag text
+constexpr const char* bar_line = "#0e7490";          // vertical separator after the tags
+constexpr const char* bar_active_bg = "#ec4899";     // current tag background (+ strip on occupied tags)
+constexpr const char* bar_active_fg = "#f0fdfa";     // current tag text
+constexpr const char* bar_mode_bg = "#0284c7";       // layout label background
+constexpr const char* bar_mode_fg = "#a7f3d0";       // layout label text
+constexpr const char* bar_underline = "#facc15";     // 1px line along the bar (its own window)
+constexpr const char* border_focused = "#22d3ee";    // focused window border
+constexpr const char* border_unfocused = "#0e7490";  // other windows' borders
 
-// Keybinds
+// keybinds
 constexpr KeyBind keybinds[] = {
-    {MOD, XK_Return, Action::SpawnTerminal,    0},
-    {MOD, XK_s, Action::SpawnLauncher,         0},
-    {MOD, XK_w, Action::SpawnFileManager,      0},
+    {MOD, XK_Return, Action::SpawnTerminal, 0},
+    {MOD, XK_s, Action::SpawnLauncher,      0},
+    {MOD, XK_w, Action::SpawnFileManager,   0},
 
-    {MOD | SHIFT, XK_q, Action::CloseWindow,   0},
-    {MOD | SHIFT, XK_e, Action::QuitWM,        0},
+    {MOD | SHIFT, XK_q, Action::CloseWindow, 0},
+    {MOD | SHIFT, XK_e, Action::QuitWM,      0},
 
     {MOD, XK_b, Action::ToggleBar,             0},
     {MOD, XK_f, Action::ToggleFullscreen,      0},
@@ -109,10 +123,10 @@ constexpr KeyBind keybinds[] = {
     {MOD | SHIFT, XK_space, Action::ModeCycle, 0},
     {MOD, XK_m, Action::ModeMonocle,           0},
 
-    {MOD, XK_Left, Action::FocusLeft,          0},
-    {MOD, XK_Right, Action::FocusRight,        0},
-    {MOD, XK_Up, Action::FocusUp,              0},
-    {MOD, XK_Down, Action::FocusDown,          0},
+    {MOD, XK_Left, Action::FocusLeft,   0},
+    {MOD, XK_Right, Action::FocusRight, 0},
+    {MOD, XK_Up, Action::FocusUp,       0},
+    {MOD, XK_Down, Action::FocusDown,   0},
 
     {MOD | SHIFT, XK_Left, Action::MoveLeft,   0},
     {MOD | SHIFT, XK_Right, Action::MoveRight, 0},
@@ -124,10 +138,10 @@ constexpr KeyBind keybinds[] = {
     {MOD | CTRL, XK_Up, Action::ResizeShorter,    0},
     {MOD | CTRL, XK_Down, Action::ResizeTaller,   0},
 
-    {MOD | ALT, XK_Left, Action::ResizeNarrower,  0},
-    {MOD | ALT, XK_Right, Action::ResizeWider,    0},
-    {MOD | ALT, XK_Up, Action::ResizeShorter,     0},
-    {MOD | ALT, XK_Down, Action::ResizeTaller,    0},
+    {MOD | ALT, XK_Left, Action::ResizeNarrower, 0},
+    {MOD | ALT, XK_Right, Action::ResizeWider,   0},
+    {MOD | ALT, XK_Up, Action::ResizeShorter,    0},
+    {MOD | ALT, XK_Down, Action::ResizeTaller,   0},
 
     {0, XF86XK_AudioRaiseVolume, Action::VolumeUp,   0},
     {0, XF86XK_AudioLowerVolume, Action::VolumeDown, 0},
