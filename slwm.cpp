@@ -1,4 +1,3 @@
-// slwm - a small X11 window manager. All configuration lives in slwm.hpp.
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xft/Xft.h>
@@ -38,12 +37,10 @@ struct Loc {
     explicit operator bool() const { return ws >= 0 && idx >= 0; }
 };
 
-// ignore lock/numlock-style modifiers in key/button state, so binds always match
 unsigned int clean_mods(unsigned int s) {
     return s & ~(LockMask | Mod2Mask | Mod3Mask | Mod5Mask);
 }
 
-// parse "#RRGGBB" into 0xRRGGBB
 constexpr unsigned long hex_rgb(const char* s) {
     unsigned long v = 0;
     for (int i = 1; i < 7; ++i) {
@@ -56,7 +53,6 @@ constexpr unsigned long hex_rgb(const char* s) {
 
 constexpr unsigned int lock_masks[] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
 
-// run a shell command in its own session (the WM itself ignores SIGCHLD)
 void run_cmd(const char* cmd) {
     if (!cmd || !*cmd) return;
     if (fork() == 0) {
@@ -102,7 +98,6 @@ public:
         wm_state = XInternAtom(dpy, "WM_STATE", False);
         net_name = XInternAtom(dpy, "_NET_WM_NAME", False);
 
-        // becoming the WM: selecting SubstructureRedirect fails (BadAccess) if one is already running
         XSetErrorHandler(&WM::xerr);
         XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask | PropertyChangeMask);
         XSync(dpy, False);
@@ -136,10 +131,7 @@ public:
 private:
     static inline bool bad_wm = false;
     static int xerr(Display*, XErrorEvent* e) {
-        if (e->error_code == BadAccess && e->request_code == X_ChangeWindowAttributes) {
-            bad_wm = true;
-            return 0;
-        }
+        if (e->error_code == BadAccess && e->request_code == X_ChangeWindowAttributes) bad_wm = true;
         return 0;
     }
 
@@ -226,7 +218,6 @@ private:
     int top_off() const { return (bar_visible && !slwm_cfg::bar_bottom) ? bar_h + 1 : 0; }
     int bot_off() const { return (bar_visible && slwm_cfg::bar_bottom) ? bar_h + 1 : 0; }
 
-    // font fallback chain: config font -> Xft.font resource -> fontconfig sans-serif -> fixed
     XftFont* open_system_font() {
         if (slwm_cfg::font && *slwm_cfg::font) {
             if (XftFont* f = XftFontOpenName(dpy, scr, slwm_cfg::font)) return f;
@@ -275,7 +266,6 @@ private:
         return nullptr;
     }
 
-    // reserve the bar's space via EWMH struts, so other tools keep clear of it
     void update_bar_struts() {
         if (bar_win == None) return;
         const int reserve = bar_visible ? bar_h + 1 : 0;
@@ -300,8 +290,6 @@ private:
         XChangeProperty(dpy, bar_win, strut_partial, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char*>(sp), 12);
     }
 
-    // Advertise this WM via EWMH (_NET_SUPPORTING_WM_CHECK -> a window named
-    // "slwm") so tools like fastfetch/neofetch can report "slwm (X11)".
     void setup_ewmh() {
         wm_check = XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0);
         if (wm_check == None) return;
@@ -452,7 +440,6 @@ private:
         if (status_text.find_first_not_of(" \t\r\n") == std::string::npos && fb && *fb) status_text = fb;
     }
 
-    // work area: screen minus the bar and the outer gaps; layouts tile inside this
     Rect usable() const {
         const int top = top_off(), bot = bot_off();
         const int ah = std::max(2, sh - top - bot);
@@ -461,7 +448,6 @@ private:
         return {go, top + gy, std::max(2, sw - 2 * go), std::max(2, ah - 2 * gy)};
     }
 
-    // keep a floating window on screen, at least the minimum size
     Rect clamp_float(Rect r) const {
         const Rect a{0, top_off(), sw, std::max(2, sh - top_off() - bot_off())};
         const int mw = std::min(std::max(1, slwm_cfg::float_min_w), a.w);
@@ -473,7 +459,6 @@ private:
         return r;
     }
 
-    // where a newly floated window goes: top-left corner at the default size
     Rect default_float_rect() const {
         const Rect a = usable();
         const int minw = std::min(std::max(1, slwm_cfg::float_min_w), a.w);
@@ -503,7 +488,6 @@ private:
         return {};
     }
 
-    // a click may land on a child window; walk up the tree to the managed client
     Loc locate_inside(Window w) const {
         Window cur = w;
         for (int g = 0; cur != None && cur != root && g < 32; ++g) {
@@ -528,7 +512,6 @@ private:
         send_notify(c.win, r.x, r.y, cw, ch, bw);
     }
 
-    // indices (in order) of windows taking part in tiling: not floating, not fullscreen
     std::vector<int> tiled_ids(bool include_fullscreen = false) const {
         std::vector<int> ids;
         ids.reserve(clients[ws].size());
@@ -550,7 +533,6 @@ private:
     bool scrolling() const { return ws_mode[ws] == slwm_cfg::LayoutMode::Scrolling; }
     bool monocle() const { return ws_mode[ws] == slwm_cfg::LayoutMode::Monocle; }
 
-    // tiling: recursively split the area in half, along the longer axis first
     void tile_bsp(const std::vector<int>& ids, int lo, int hi, Rect area) {
         if (hi <= lo) return;
         if (hi - lo == 1) { set_geom({ws, ids[lo]}, area); return; }
@@ -573,7 +555,6 @@ private:
         }
     }
 
-    // scrolling: fixed-width columns in a row; scroll just enough to keep the focused one visible
     void layout_scroll(const std::vector<int>& ids, const Rect& area) {
         if (ids.empty()) {
             scroll_x[ws] = 0;
@@ -613,7 +594,6 @@ private:
         for (int id : ids) set_geom({ws, id}, area);
     }
 
-    // stacking order: tiled < floating < bar < fullscreen (focused monocle window above the tiled stack)
     void restack(bool raise_focused) {
         auto& cs = clients[ws];
         const int f = focus[ws];
@@ -644,7 +624,6 @@ private:
 
     void set_focus(int ci, bool raise) {
         auto& cs = clients[ws];
-        // focusing another window first drops fullscreen on the previously focused one
         bool cleared_fullscreen = false;
         for (size_t i = 0; i < cs.size(); ++i) {
             if (static_cast<int>(i) != ci && cs[i].fullscreen) {
@@ -689,7 +668,6 @@ private:
         draw_bar();
     }
 
-    // lay out the current workspace: tiled area, floats, fullscreen, then borders/focus/bar
     void rearrange(bool raise) {
         const unsigned int bw = static_cast<unsigned int>(std::max(0, slwm_cfg::border_width));
         for (auto& list : clients)
@@ -784,7 +762,6 @@ private:
         return t;
     }
 
-    // register a new window; it starts floating only if the workspace is in Floating mode
     void attach_client(Window w) {
         XSelectInput(dpy, w, PropertyChangeMask);
         grab_btns(w);
@@ -914,7 +891,6 @@ private:
         }
     }
 
-    // bar, left to right: workspace tags | separator | layout label | focused title ... status text
     void draw_bar() {
         if (bar_win == None || bar_pm == None) return;
         const unsigned int bw = static_cast<unsigned int>(sw);
@@ -972,7 +948,6 @@ private:
         XCopyArea(dpy, bar_pm, bar_win, bar_gc, 0, 0, bw, bh, 0, 0);
     }
 
-    // nearest window centre in the given direction (-1, 0, 1 per axis)
     int directional(int dx, int dy) const {
         const int n = static_cast<int>(clients[ws].size());
         const int cur = focus[ws];
@@ -1000,7 +975,6 @@ private:
     void focus_dir(int dx, int dy) {
         const int cur = focus[ws];
         if (cur < 0) return;
-        // scrolling/monocle have no spatial neighbours: just step through the tiled order
         if ((scrolling() || monocle()) && !clients[ws][cur].floating) {
             const int next = nav_target(cur, (dx > 0 || dy > 0) ? 1 : -1);
             if (next >= 0) set_focus(next, true);
@@ -1074,7 +1048,6 @@ private:
         rearrange(true);
     }
 
-    // MOD+Space: in Floating mode, leave Floating for Tiling; otherwise float/unfloat just the focused window
     void toggle_float() {
         auto& cs = clients[ws];
         const int ci = focus[ws];
@@ -1105,7 +1078,6 @@ private:
         rearrange(true);
     }
 
-    // next entry in slwm_cfg::mode_cycle (wraps around; a mode not in the list goes to the first entry)
     void toggle_mode() {
         int next = 0;
         for (int i = 0; i < slwm_cfg::mode_cycle_count; ++i) {
@@ -1232,7 +1204,6 @@ private:
             XAllowEvents(dpy, ReplayPointer, CurrentTime);
             return;
         }
-        // MOD+dragging a tiled window floats it first, so it can be moved/resized freely
         if (!clients[ws][ci].floating) {
             clients[ws][ci].floating = true;
             rearrange(true);
@@ -1281,14 +1252,12 @@ private:
         if (e.send_event) return;
         const Loc loc = locate(e.window);
         if (!loc) return;
-        // unmap_skip: ignore unmaps we caused ourselves (workspace switch / move to another workspace)
         Client& c = clients[loc.ws][loc.idx];
         if (c.unmap_skip > 0) { --c.unmap_skip; return; }
         detach(loc);
         if (loc.ws == ws) rearrange(false); else draw_bar();
     }
 
-    // clients may only move/resize themselves when floating (or fullscreen, which stays put)
     void on_cfg_request(const XConfigureRequestEvent& e) {
         const Loc loc = locate(e.window);
         const int bw = std::max(0, slwm_cfg::border_width);
@@ -1325,14 +1294,11 @@ private:
         XFlush(dpy);
     }
 
-    // root window resized (e.g. screen resolution change): rebuild the bar and re-layout
     void on_configure_notify(const XConfigureEvent& e) {
         if (e.window != root) return;
-        const int ns = e.width;
-        const int nh = e.height;
-        if (ns == sw && nh == sh) return;
-        sw = ns;
-        sh = nh;
+        if (e.width == sw && e.height == sh) return;
+        sw = e.width;
+        sh = e.height;
         if (bar_win != None) {
             XMoveResizeWindow(dpy, bar_win, 0, bar_y(), static_cast<unsigned int>(sw), static_cast<unsigned int>(bar_h));
             create_bar_drawable();
